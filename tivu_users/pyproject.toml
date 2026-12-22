@@ -1,0 +1,19 @@
+[project]
+name = "tivu-users"
+version = "0.0.1"
+description = "Database-backed user management and UserProvider for tivu"
+requires-python = ">=3.12"
+dependencies = ["tivu[db,web]>=0.0.1"]
+
+[project.entry-points."tivu.modules"]
+users = "tivu_users:UsersModule"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["__init__.py", "migrations.py", "models.py", "module.py", "provider.py", "py.typed"]
+
+[tool.hatch.build.targets.wheel.sources]
+"" = "tivu_users"

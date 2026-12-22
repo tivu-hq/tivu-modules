@@ -1,0 +1,117 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Module package to publish"
+        type: choice
+        default: tivu-users
+        options:
+          - tivu-users
+          - tivu-auth
+      version:
+        description: "Release version (e.g. 0.0.1)"
+        type: string
+        required: true
+        default: "0.0.1"
+      dry_run:
+        description: "Build and verify without publishing to PyPI or tagging"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.package }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked
+      - run: uv run ruff format --check .
+      - run: uv run ruff check .
+      - run: uv run ty check
+      - run: uv run pytest
+
+  build:
+    needs: [checks]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Update module version and build distributions
+        env:
+          PKG: ${{ inputs.package }}
+          VER: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          pkg_dir="${PKG//-/_}"
+          python3 -c "
+          import re
+          from pathlib import Path
+          p = Path('${pkg_dir}/pyproject.toml')
+          text = p.read_text(encoding='utf-8')
+          updated, n = re.subn(r'(?m)^(version\s*=\s*\")([^\"]+)(\")$', r'\g<1>${VER}\g<3>', text, count=1)
+          assert n == 1
+          p.write_text(updated, encoding='utf-8')
+          "
+          uv build --package "${PKG}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ inputs.package }}
+          path: dist/
+
+  publish:
+    needs: [build]
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/${{ inputs.package }}
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ inputs.package }}
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  finalize:
+    needs: [build, publish]
+    if: ${{ !inputs.dry_run && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist-${{ inputs.package }}
+          path: dist/
+      - name: Tag and create GitHub Release
+        env:
+          PKG: ${{ inputs.package }}
+          VER: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${PKG}-v${VER}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${tag}" -m "Release ${PKG} v${VER}"
+          git push origin "${tag}"
+          gh release create "${tag}" dist/* --title "${PKG} v${VER}" --generate-notes
