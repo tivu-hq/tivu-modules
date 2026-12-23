@@ -376,8 +376,9 @@ def test_sessions_and_api_tokens_of_the_old_version_are_refused() -> None:
         assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
-async def test_old_reset_tokens_are_refused() -> None:
-    test_app, clock, _store = _make_test_app(provider=_StampedProvider())
+@pytest.mark.parametrize("provider", [_make_provider(), _StampedProvider()])
+async def test_old_reset_tokens_are_refused(provider: _StubUserProvider) -> None:
+    test_app, clock, _store = _make_test_app(provider=provider)
     with test_app:
         auth = test_app.container.get(AuthService)
         expires = int(clock.now().timestamp()) + 60

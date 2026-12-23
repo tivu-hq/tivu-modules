@@ -50,13 +50,14 @@ session store cannot get the hash or test passwords with the stamp.
 | User deleted | end | end | end |
 | Logout | that session ends | stay | stay |
 
-Things end at their next use. A deactivated user who is activated again gets back the
-sessions and tokens that have not expired. One API token cannot be revoked alone, and there
-is no "log out everywhere" without a password change.
+Things end at their next use; an open websocket keeps its user until it closes. A deactivated
+user who is activated again gets back the sessions and tokens that have not expired. One API
+token cannot be revoked alone, and there is no "log out everywhere" without a password change.
 
 **Upgrade:** sessions and API tokens from before this version have no stamp. With
 `tivu-users` they are refused, so users log in again. Old reset tokens are always refused.
-Upgrade `tivu-auth` and `tivu-users` together.
+Upgrade `tivu-auth` and `tivu-users` together. `create_password_reset_token` and
+`verify_password_reset_token` are now async: add `await`, or the check does not run.
 
 ### Reset a password
 

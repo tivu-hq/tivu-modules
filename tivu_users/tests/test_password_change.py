@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -212,3 +212,32 @@ async def test_two_resets_with_one_token_change_the_password_once(tmp_path: Path
         winner = "first-password" if refused[0] is results[1] else "second-password"
         users = app.container.get(DatabaseUserProvider)
         assert await users.find_by_credentials({"email": _EMAIL, "password": winner})
+
+
+class _HookHasher(Argon2Hasher):
+    """Runs ``before_hash`` in the next call of ``hash``."""
+
+    def __init__(self) -> None:
+        super().__init__(time_cost=1, memory_cost=8192, parallelism=1)
+        self.before_hash: Callable[[], Awaitable[object]] | None = None
+
+    async def hash(self, password: str) -> str:
+        if self.before_hash is not None:
+            hook, self.before_hash = self.before_hash, None
+            await hook()
+        return await super().hash(password)
+
+
+async def test_a_user_deactivated_during_a_reset_keeps_the_password(tmp_path: Path) -> None:
+    hasher = _HookHasher()
+    with _app(tmp_path, hasher) as client:
+        auth, user_id, token = await _reset_token(client)
+        users = client.container.get(DatabaseUserProvider)
+        # After the checks of the token and of the user, before the write.
+        hasher.before_hash = lambda: users.update_user(user_id, is_active=False)
+
+        with pytest.raises(HttpError):
+            await auth.reset_password(token, "new-password")
+
+        await users.update_user(user_id, is_active=True)
+        assert await users.find_by_credentials({"email": _EMAIL, "password": "old-password"})
