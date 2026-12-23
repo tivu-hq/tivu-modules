@@ -14,15 +14,13 @@ members = ["tivu_auth", "tivu_users"]
 [tool.uv.sources]
 tivu-auth = { workspace = true }
 tivu-users = { workspace = true }
-# Points to tivu git until Phases 3-8 are released on PyPI; remove this line once tivu>=0.0.2 is published.
-tivu = { git = "https://github.com/tivu-hq/tivu.git", branch = "feat/phase4-8-complete-framework" }
 
 [dependency-groups]
 dev = [
-    "httpx>=0.27",
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
     "ruff>=0.8",
+    "tivu[testing]>=0.0.2",
     "tivu-auth",
     "tivu-users",
     "ty>=0.0.29",

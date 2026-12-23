@@ -5,10 +5,11 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import Depends, Response
-from tivu.core import Clock, HttpError, Module, ModuleMeta, ServiceCollection
+from tivu.core import Clock, Module, ModuleMeta, ServiceCollection
 from tivu.db import MIGRATIONS, Database
-from tivu.hosting import Inject, Router, no_content
+from tivu.hosting import Inject, Results, Router
 from tivu.security import Authorize, PasswordHasher, UserProvider
+from tivu.support import HttpError
 
 from tivu_users.migrations import users_migrations
 from tivu_users.provider import DatabaseUserProvider
@@ -70,4 +71,4 @@ class UsersModule(Module):
             deleted = await provider.delete_user(user_id)
             if not deleted:
                 raise HttpError(404, "Not Found", detail="User not found")
-            return no_content()
+            return Results.no_content()

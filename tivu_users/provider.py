@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
-from tivu.core import Clock, HttpError, SystemClock
+from tivu.core import Clock, SystemClock
 from tivu.db import Database
 from tivu.security import PasswordHasher
+from tivu.support import HttpError
 
 from tivu_users.migrations import USERS_TABLE
 from tivu_users.models import User, UserIdentity
