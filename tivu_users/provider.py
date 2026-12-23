@@ -6,6 +6,7 @@ import json
 import uuid
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
+from hmac import compare_digest
 from typing import Any
 
 from sqlalchemy.exc import IntegrityError
@@ -229,6 +230,27 @@ class DatabaseUserProvider:
         updated = (
             await self._db.table(USERS_TABLE)
             .where("id", user_id)
+            .update({"password_hash": password_hash})
+        )
+        return updated > 0
+
+    async def replace_password(self, user_id: str, new_password: str, *, auth_stamp: str) -> bool:
+        """Change the password only if the user is active and still has ``auth_stamp``.
+
+        Of two calls with the same stamp, at most one changes the password.
+        """
+        user = await self.get_user(user_id)
+        if user is None or not user.is_active:
+            return False
+        current = user.to_identity().auth_stamp
+        if current is None or not compare_digest(current.encode(), auth_stamp.encode()):
+            return False
+        password_hash = await self._hasher.hash(new_password)
+        updated = (
+            await self._db.table(USERS_TABLE)
+            .where("id", user_id)
+            .where("password_hash", user.password_hash)
+            .where("is_active", True)
             .update({"password_hash": password_hash})
         )
         return updated > 0

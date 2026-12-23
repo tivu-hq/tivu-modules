@@ -15,7 +15,7 @@ from tivu.core import (
 from tivu.security import Identity, UserProvider
 from tivu.sessions import Session
 
-from tivu_auth.service import AuthConfig, AuthService
+from tivu_auth.service import AuthConfig, AuthService, stamp_is_current
 
 
 def _extract_bearer_token(headers: Headers) -> str | None:
@@ -104,7 +104,11 @@ class AuthMiddleware:
                     raw_user_id = session.get(config.session_user_key)
                     if isinstance(raw_user_id, str) and raw_user_id:
                         candidate = await user_provider.find_by_id(raw_user_id)
-                        if candidate is not None and candidate.is_authenticated:
+                        if (
+                            candidate is not None
+                            and candidate.is_authenticated
+                            and stamp_is_current(candidate, session.get(config.session_stamp_key))
+                        ):
                             identity = candidate
                             auth_kind = "session"
 

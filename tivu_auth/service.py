@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
+from hmac import compare_digest
+from typing import Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlsplit
 
-from tivu.core import Clock, SystemClock
+from tivu.core import Clock, SystemClock, TivuError
 from tivu.security import (
     Encrypter,
     Identity,
@@ -21,6 +23,7 @@ from tivu.support import HttpError
 _TOKEN_TYPE_API = "api"
 _TOKEN_TYPE_RESET = "reset"
 _USER_ID_PARAM = "user_id"
+_STAMP_CLAIM = "stamp"
 _PURPOSE_PARAM = "purpose"
 _PURPOSE_EMAIL_VERIFICATION = "email-verification"
 _EXPIRES_PARAM = "expires"
@@ -31,9 +34,48 @@ class AuthConfig:
     """Configuration for :class:`AuthService` and :class:`AuthMiddleware`."""
 
     session_user_key: str = "_auth_user_id"
+    session_stamp_key: str = "_auth_stamp"
     token_ttl: timedelta = timedelta(hours=24)
     verification_ttl: timedelta = timedelta(hours=24)
     password_reset_ttl: timedelta = timedelta(hours=1)
+
+
+def auth_stamp(identity: Identity) -> str | None:
+    """Return the stamp of ``identity``, or None when its provider gives none.
+
+    A stamp is an optional ``auth_stamp`` attribute of the identity: a text that
+    changes when the password of the user changes. It must not be a secret.
+    """
+    stamp = getattr(identity, "auth_stamp", None)
+    # Reading another type as "no stamp" would switch the check off without a word.
+    if stamp is not None and not isinstance(stamp, str):
+        raise TypeError("auth_stamp must be a str or None")
+    return stamp or None
+
+
+def stamp_is_current(identity: Identity, saved: object) -> bool:
+    """True if ``saved``, from a session or a token, is still the stamp of ``identity``."""
+    current = auth_stamp(identity)
+    if current is None or not isinstance(saved, str):
+        return current is None and saved is None
+    return compare_digest(saved.encode(), current.encode())
+
+
+def _invalid_reset_token() -> HttpError:
+    return HttpError(400, "Bad Request", detail="Invalid or expired password reset token")
+
+
+@runtime_checkable
+class PasswordReplacer(Protocol):
+    """A :class:`~tivu.security.UserProvider` that can reset a password in one safe step."""
+
+    async def replace_password(self, user_id: str, new_password: str, *, auth_stamp: str) -> bool:
+        """Change the password only if the user is active and still has ``auth_stamp``.
+
+        The check and the write must be one step, such as one ``UPDATE`` whose
+        ``WHERE`` holds the old password hash. Return False if nothing changed.
+        """
+        ...
 
 
 class AuthService:
@@ -75,11 +117,25 @@ class AuthService:
         return identity
 
     async def login(self, session: Session, email: str, password: str) -> Identity:
-        """Authenticate credentials, rotate the session ID, and bind the user ID."""
+        """Authenticate credentials and sign the user in to ``session``."""
         identity = await self.authenticate(email, password)
+        self.sign_in(session, identity)
+        return identity
+
+    def sign_in(self, session: Session, identity: Identity) -> None:
+        """Rotate the session ID and bind ``identity`` and its stamp to ``session``.
+
+        It does not check a password. After users change their own password, read
+        their identity again from the provider and pass it here: their session
+        then goes on, and all their other sessions end.
+        """
+        stamp = auth_stamp(identity)
         session.regenerate()
         session.set(self._config.session_user_key, identity.id)
-        return identity
+        if stamp is None:
+            session.pop(self._config.session_stamp_key)
+        else:
+            session.set(self._config.session_stamp_key, stamp)
 
     def logout(self, session: Session) -> None:
         """Invalidate the current session and clear all stored session data."""
@@ -91,22 +147,25 @@ class AuthService:
         *,
         ttl: timedelta | None = None,
     ) -> str:
-        """Issue an encrypted bearer token bound to ``identity.id``."""
+        """Issue an encrypted bearer token bound to ``identity`` and its stamp."""
         effective_ttl = ttl if ttl is not None else self._config.token_ttl
         exp = int((self._clock.now() + effective_ttl).timestamp())
-        return self._encrypter.encrypt_json(
-            {"sub": identity.id, "exp": exp, "typ": _TOKEN_TYPE_API}
-        )
+        claims: dict[str, object] = {"sub": identity.id, "exp": exp, "typ": _TOKEN_TYPE_API}
+        stamp = auth_stamp(identity)
+        if stamp is not None:
+            claims[_STAMP_CLAIM] = stamp
+        return self._encrypter.encrypt_json(claims)
 
     async def verify_api_token(self, token: str) -> Identity | None:
         """Verify an encrypted API bearer token and resolve its :class:`Identity`."""
-        sub = self._decode_typed_token(token, expected_type=_TOKEN_TYPE_API)
-        if sub is None:
+        decoded = self._decode_typed_token(token, expected_type=_TOKEN_TYPE_API)
+        if decoded is None:
             return None
+        sub, stamp = decoded
         identity = await self._user_provider.find_by_id(sub)
         if identity is None or not identity.is_authenticated:
             return None
-        return identity
+        return identity if stamp_is_current(identity, stamp) else None
 
     def create_email_verification_url(
         self,
@@ -155,23 +214,67 @@ class AuthService:
             )
         return user_ids[0]
 
-    def create_password_reset_token(self, user_id: str) -> str:
-        """Create a short-lived encrypted password reset token for ``user_id``."""
-        exp = int((self._clock.now() + self._config.password_reset_ttl).timestamp())
-        return self._encrypter.encrypt_json({"sub": user_id, "exp": exp, "typ": _TOKEN_TYPE_RESET})
+    async def create_password_reset_token(self, user_id: str) -> str | None:
+        """Create a reset token that works until the password of ``user_id`` changes.
 
-    def verify_password_reset_token(self, token: str) -> str:
-        """Verify a password reset token and return its ``user_id`` or raise HTTP 400."""
-        sub = self._decode_typed_token(token, expected_type=_TOKEN_TYPE_RESET)
-        if sub is None:
-            raise HttpError(
-                400,
-                "Bad Request",
-                detail="Invalid or expired password reset token",
+        Return None when there is no active user with this id: send no mail then.
+        """
+        identity = await self._user_provider.find_by_id(user_id)
+        if identity is None or not identity.is_authenticated:
+            return None
+        stamp = auth_stamp(identity)
+        if stamp is None:
+            raise TivuError(
+                "password reset needs a UserProvider whose identities have an auth_stamp; "
+                "without it a used reset token would work again"
             )
-        return sub
+        exp = int((self._clock.now() + self._config.password_reset_ttl).timestamp())
+        return self._encrypter.encrypt_json(
+            {"sub": user_id, "exp": exp, "typ": _TOKEN_TYPE_RESET, _STAMP_CLAIM: stamp}
+        )
 
-    def _decode_typed_token(self, token: str, *, expected_type: str) -> str | None:
+    async def verify_password_reset_token(self, token: str) -> str:
+        """Verify a password reset token and return its ``user_id`` or raise HTTP 400.
+
+        This only reads: two requests can both pass. Use :meth:`reset_password` to
+        change the password.
+        """
+        user_id, _stamp = await self._check_reset_token(token)
+        return user_id
+
+    async def reset_password(self, token: str, new_password: str) -> str:
+        """Use a reset token once: change the password and return the ``user_id``.
+
+        Raise HTTP 400 for a token that is not valid or no longer valid. The
+        provider must be a :class:`PasswordReplacer`. Check the rules for new
+        passwords before the call.
+        """
+        provider = self._user_provider
+        if not isinstance(provider, PasswordReplacer):
+            raise TivuError("reset_password needs a UserProvider with replace_password()")
+        user_id, stamp = await self._check_reset_token(token)
+        if not await provider.replace_password(user_id, new_password, auth_stamp=stamp):
+            raise _invalid_reset_token()
+        return user_id
+
+    async def _check_reset_token(self, token: str) -> tuple[str, str]:
+        decoded = self._decode_typed_token(token, expected_type=_TOKEN_TYPE_RESET)
+        if decoded is None:
+            raise _invalid_reset_token()
+        sub, stamp = decoded
+        if not isinstance(stamp, str):
+            raise _invalid_reset_token()
+        identity = await self._user_provider.find_by_id(sub)
+        if (
+            identity is None
+            or not identity.is_authenticated
+            or not stamp_is_current(identity, stamp)
+        ):
+            raise _invalid_reset_token()
+        return sub, stamp
+
+    def _decode_typed_token(self, token: str, *, expected_type: str) -> tuple[str, object] | None:
+        """Return the user id and the stamp of a token of this type that has not expired."""
         try:
             payload = self._encrypter.decrypt_json(token)
         except InvalidPayloadError:
@@ -188,4 +291,4 @@ class AuthService:
             return None
         if exp <= self._clock.now().timestamp():
             return None
-        return sub
+        return sub, payload.get(_STAMP_CLAIM)
