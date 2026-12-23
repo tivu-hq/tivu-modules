@@ -5,8 +5,9 @@ from __future__ import annotations
 from importlib.metadata import version
 from typing import Annotated
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from tivu.core import Clock, Module, ModuleMeta, ServiceCollection
+from tivu.db import MIGRATIONS, Database
 from tivu.hosting import (
     STAGED_MIDDLEWARE,
     CurrentContext,
@@ -20,12 +21,18 @@ from tivu.sessions import current_session
 from tivu.support import HttpError
 
 from tivu_auth.middleware import AuthMiddleware
+from tivu_auth.migrations import auth_migrations
 from tivu_auth.service import AuthConfig, AuthService
+from tivu_auth.tokens import NAME_MAX_LENGTH
 
 
 class _CredentialsPayload(BaseModel):
     email: str
     password: str
+
+
+class _TokenPayload(_CredentialsPayload):
+    name: str = Field("", max_length=NAME_MAX_LENGTH)
 
 
 def _serialize_identity(identity: Identity) -> dict[str, object]:
@@ -50,6 +57,8 @@ class AuthModule(Module):
 
     def configure_services(self, services: ServiceCollection) -> None:
         services.add_instance(AuthConfig, self._config)
+        for migration in auth_migrations():
+            services.contribute(MIGRATIONS, migration)
         services.add_factory(
             AuthService,
             lambda r: AuthService(
@@ -58,6 +67,7 @@ class AuthModule(Module):
                 r.get(UrlSigner),
                 clock=r.get_optional(Clock),
                 config=r.get(AuthConfig),
+                database=r.get_optional(Database),
             ),
         )
         services.contribute(
@@ -88,11 +98,11 @@ class AuthModule(Module):
             return {"status": "ok"}
 
         async def issue_token(
-            payload: _CredentialsPayload,
+            payload: _TokenPayload,
             auth: Annotated[AuthService, Inject(AuthService)],
         ) -> dict[str, str]:
             identity = await auth.authenticate(payload.email, payload.password)
-            token = auth.issue_api_token(identity)
+            token = await auth.issue_api_token(identity, name=payload.name)
             return {"access_token": token, "token_type": "bearer"}
 
         async def me(ctx: CurrentContext) -> dict[str, object]:

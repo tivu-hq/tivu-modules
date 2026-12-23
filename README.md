@@ -49,15 +49,39 @@ session store cannot get the hash or test passwords with the stamp.
 | User deactivated | refused | refused | refused |
 | User deleted | end | end | end |
 | Logout | that session ends | stay | stay |
+| API token revoked | stay | that token ends | stay |
 
 Things end at their next use; an open websocket keeps its user until it closes. A deactivated
-user who is activated again gets back the sessions and tokens that have not expired. One API
-token cannot be revoked alone, and there is no "log out everywhere" without a password change.
+user who is activated again gets back the sessions and tokens that have not expired. There is
+no "log out everywhere" without a password change.
 
 **Upgrade:** sessions and API tokens from before this version have no stamp. With
 `tivu-users` they are refused, so users log in again. Old reset tokens are always refused.
 Upgrade `tivu-auth` and `tivu-users` together. `create_password_reset_token` and
 `verify_password_reset_token` are now async: add `await`, or the check does not run.
+
+### API tokens
+
+API tokens are kept in the table `tivu_auth_api_tokens`, so they need a database: compose
+`DatabaseModule` and run `python main.py migrate`. Without one, sessions work and
+`issue_api_token` raises `TivuError`. Only a SHA-256 of each token is stored.
+
+```python
+token = await auth.issue_api_token(identity, name="laptop", ttl=timedelta(days=30))
+# POST /api/auth/token does this too: {"email", "password", "name"}
+
+for record in await auth.list_api_tokens(user_id):  # those that work now
+    record.id, record.name, record.created_at, record.last_used_at, record.expires_at
+await auth.revoke_api_token(user_id, record.id)  # False if the user has no such token
+await auth.revoke_api_tokens(user_id)  # all of them
+```
+
+`last_used_at` is written at most once a minute. Expired tokens of a user are removed when
+the next one is made for that user.
+
+**Upgrade:** every API token issued before this version is refused; issue new ones.
+`issue_api_token` is now async: add `await`. Run `python main.py migrate`: until then,
+requests with a bearer token fail. `tivu-auth` now installs `tivu[db]`.
 
 ### Reset a password
 

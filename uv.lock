@@ -991,11 +991,11 @@ name = "tivu-auth"
 version = "0.0.1"
 source = { editable = "tivu_auth" }
 dependencies = [
-    { name = "tivu", extra = ["web"] },
+    { name = "tivu", extra = ["db", "web"] },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tivu", extras = ["web"], specifier = ">=0.0.3" }]
+requires-dist = [{ name = "tivu", extras = ["db", "web"], specifier = ">=0.0.3" }]
 
 [[package]]
 name = "tivu-modules-workspace"

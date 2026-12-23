@@ -17,6 +17,7 @@ import pytest
 from fastapi import Request
 from tivu.core import (
     Clock,
+    Container,
     Env,
     FrozenClock,
     Module,
@@ -26,6 +27,7 @@ from tivu.core import (
     compose,
     current_context,
 )
+from tivu.db import DatabaseConfig, DatabaseModule, Migrator
 from tivu.hosting import AppOptions, Router
 from tivu.security import (
     BasicIdentity,
@@ -75,6 +77,13 @@ class _StubUserProviderModule(Module):
         services.add_instance(UserProvider, self._provider)
 
 
+class _Migrate(Module):
+    meta = ModuleMeta(name="migrate", version="0.0.1")
+
+    async def on_startup(self, container: Container) -> None:
+        await container.get(Migrator).migrate()
+
+
 def _make_provider() -> _StubUserProvider:
     ada = BasicIdentity(
         id="user-ada",
@@ -116,6 +125,8 @@ def _make_test_app(
     env = Env({"APP_KEY": KeyRing.generate()})
 
     composition = compose(
+        DatabaseModule(config=DatabaseConfig(url="sqlite+aiosqlite:///:memory:")),
+        _Migrate(),
         SecurityModule(),
         SessionModule(config=session_config, store=store),
         _StubUserProviderModule(provider or _make_provider()),
@@ -363,7 +374,7 @@ async def test_email_verification_url_and_password_reset_token() -> None:
 
         # API token cannot be used as a password reset token.
         ada = await auth.authenticate("ada@example.com", "s3cr3t!")
-        api_token = auth.issue_api_token(ada)
+        api_token = await auth.issue_api_token(ada)
         with pytest.raises(HttpError) as exc_wrong_typ:
             await auth.verify_password_reset_token(api_token)
         assert exc_wrong_typ.value.status_code == 400
