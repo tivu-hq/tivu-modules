@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 from tivu.core import TivuError
+from tivu.db import Database, Migrator
 from tivu.support import HttpError
 from tivu.testing import AsyncTestApp
 
 from tivu_auth import AuthService, SessionEnder
-from tivu_users import DatabaseUserProvider
+from tivu_users import DatabaseUserProvider, users_migrations
 from tivu_users.tests.conftest import EMAIL, PASSWORD, MakeApp
 
 _CREDENTIALS = {"email": EMAIL, "password": PASSWORD}
@@ -72,3 +73,27 @@ async def test_it_needs_a_provider_that_can(make_app: MakeApp) -> None:
         other = AuthService(_NoLogout(), auth._encrypter, auth._url_signer)
         with pytest.raises(TivuError, match="log_out_everywhere"):
             await other.logout_everywhere("u")
+
+
+async def test_users_from_before_the_upgrade_are_kept(make_app: MakeApp) -> None:
+    async with make_app() as app:
+        database = app.container.get(Database)
+        await Migrator(database, ()).fresh()
+        await Migrator(database, users_migrations()[:1]).migrate()
+        await database.table("tivu_users").insert(
+            {
+                "id": "old",
+                "email": "old@example.com",
+                "name": "Old",
+                "password_hash": "hash",
+                "created_at": "2026-01-01 00:00:00+00:00",
+            }
+        )
+
+        await Migrator(database, users_migrations()).migrate()
+
+        users = app.container.get(DatabaseUserProvider)
+        user = await users.get_user("old")
+        assert user is not None
+        assert (user.email, user.auth_nonce) == ("old@example.com", "")
+        assert await users.log_out_everywhere("old")
