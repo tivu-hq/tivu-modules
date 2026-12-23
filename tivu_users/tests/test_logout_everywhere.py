@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 import pytest
+import sqlalchemy as sa
 from tivu.core import TivuError
 from tivu.db import Database, Migrator
 from tivu.support import HttpError
@@ -80,14 +83,19 @@ async def test_users_from_before_the_upgrade_are_kept(make_app: MakeApp) -> None
         database = app.container.get(Database)
         await Migrator(database, ()).fresh()
         await Migrator(database, users_migrations()[:1]).migrate()
-        await database.table("tivu_users").insert(
-            {
-                "id": "old",
-                "email": "old@example.com",
-                "name": "Old",
-                "password_hash": "hash",
-                "created_at": "2026-01-01 00:00:00+00:00",
-            }
+        moment = {"created_at": sa.DateTime(timezone=True)}
+        await (
+            database.table("tivu_users")
+            .with_types(moment)
+            .insert(
+                {
+                    "id": "old",
+                    "email": "old@example.com",
+                    "name": "Old",
+                    "password_hash": "hash",
+                    "created_at": datetime(2026, 1, 1, tzinfo=UTC),
+                }
+            )
         )
 
         await Migrator(database, users_migrations()).migrate()

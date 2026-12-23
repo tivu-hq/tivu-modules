@@ -11,7 +11,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from tivu.core import FrozenClock, TivuError
-from tivu.db import Migrator
 from tivu.jobs import JobsModule, QueueDriver, Worker
 from tivu.mail import MailMessage, MailModule, MemoryMailTransport
 from tivu.security import KeyRing
@@ -236,13 +235,76 @@ async def test_a_form_of_another_site_is_not_read(make_app: MakeApp, content_typ
         assert box.sent == ()
 
 
-@pytest.mark.parametrize("email", ["no-at-sign", "a@b.c,d@e.f", "a@b.c\r\nBcc: x@y.z"])
+@pytest.mark.parametrize(
+    "email",
+    [
+        "no-at-sign",
+        "a@b.cc,d@e.ff",
+        "a@b.cc\r\nBcc: x@y.zz",
+        # What a mail header reads as victim@example.com, each one with a count of its own.
+        "(x)victim@example.com",
+        "victim(x)@example.com",
+        "victim@example.com(x)",
+        "victim@(x)example.com",
+        "=?utf-8?q?victim?=@example.com",
+        "v:victim@example.com",
+        "victim\\@example.com",
+        "victim@[192.0.2.1]",
+        "victim@192.0.2.1",
+        "victim@example.com.",
+        "victim@-example.com",
+        "victim@localhost",
+        ".victim@example.com",
+        "vic..tim@example.com",
+        "v" * 65 + "@example.com",
+        "jos\u00e9@example.com",
+        "ada@b\u00fccher.example",
+        "\u212aim@example.com",  # the Kelvin sign, which lower() turns into k
+    ],
+)
 async def test_an_address_that_is_not_one_is_refused(make_app: MakeApp, email: str) -> None:
     mail, box = _mail()
     async with make_app(auth=_auth(), modules=[mail]) as app:
         status, _ = await _post(app, "/signup", email=email)
         assert status == 422
         assert box.sent == ()
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "bob+news@example.com",
+        "o'brien@mail.sub.example.co.uk",
+        "first.last@example.technology",
+        "a_b-c{d}~e=f@xn--bcher-kva.example",
+    ],
+)
+async def test_a_common_address_is_accepted(make_app: MakeApp, email: str) -> None:
+    mail, box = _mail()
+    async with make_app(auth=_auth(), modules=[mail]) as app:
+        assert await _post(app, "/signup", email=email) == (202, _ANSWER)
+        assert box.sent[0].to == (email,)
+
+
+async def test_one_form_of_an_address_is_used_everywhere(make_app: MakeApp) -> None:
+    mail, box = _mail()
+    async with make_app(auth=_auth(), modules=[mail]) as app:
+        assert await _post(app, "/signup", email="  Bob@Example.COM ") == (202, _ANSWER)
+        assert box.sent[0].to == ("bob@example.com",)
+        token = _link(box.sent[0], "/confirm-signup")
+        await _post(app, "/signup/confirm", token=token, name="Bob", password=NEW)
+        user = await app.container.get(DatabaseUserProvider).find_by_email("bob@example.com")
+        assert user is not None and user.email == "bob@example.com"
+
+
+@pytest.mark.parametrize("name", ["a\x00b", "Bob\r\nBcc: x@y.zz"])
+async def test_a_name_with_control_characters_is_refused(make_app: MakeApp, name: str) -> None:
+    mail, box = _mail()
+    async with make_app(auth=_auth(), modules=[mail]) as app:
+        await _post(app, "/signup", email="bob@example.com")
+        token = _link(box.sent[0], "/confirm-signup")
+        status, _ = await _post(app, "/signup/confirm", token=token, name=name, password=NEW)
+        assert status == 422
 
 
 async def test_nothing_is_added_without_the_setting(make_app: MakeApp) -> None:
@@ -292,15 +354,15 @@ def test_the_readme_example(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     }.items():
         assert written in code
         code = code.replace(written, used)
+    monkeypatch.chdir(tmp_path)  # the example reads .env
     monkeypatch.setenv("APP_KEY", KeyRing.generate())
     box = MemoryMailTransport()
-    namespace: dict[str, Any] = {"box": box}
-    exec(code, namespace)
+    exec(code, {"box": box, "__name__": "__main__"})  # `python main.py` makes the tables
+    namespace: dict[str, Any] = {"box": box, "__name__": "main"}
+    exec(code, namespace)  # what the server imports
 
     app = namespace["app"]
     with TestClient(app, base_url="https://testserver") as client:
-        assert client.portal is not None
-        client.portal.call(app.container.get(Migrator).migrate)
         email = {"email": "bob@example.com"}
         assert client.post("/api/auth/signup", json=email).status_code == 202
         token = _link(box.sent[0], "/confirm-signup")

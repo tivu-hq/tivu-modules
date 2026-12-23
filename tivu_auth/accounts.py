@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from email.utils import parseaddr
 from http import HTTPStatus
 from typing import Annotated, Literal, Protocol, runtime_checkable
 from urllib.parse import urlencode, urlsplit
 
 from fastapi import BackgroundTasks, Request
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from tivu.core import Clock, TivuError, current_container
 from tivu.hosting import Inject, Router
 from tivu.jobs import JobDefinition, Queue
@@ -79,7 +81,8 @@ class AccountProvider(Protocol):
     async def find_account(self, email: str) -> tuple[str, str] | None:
         """Return the id and the stored address of the active user with ``email``.
 
-        Mail goes to the stored address, never to the one that was typed.
+        ``email`` is in lower case. Mail goes to the stored address, never to the
+        one that was typed.
         """
         ...
 
@@ -198,12 +201,25 @@ async def _send_later(kind: _Request, email: str, background: BackgroundTasks) -
         await queue.dispatch(SEND_JOB_ID, {"kind": kind, "email": email})
 
 
-# No spaces, commas or brackets: one address, and nothing that a mail header reads.
-_EMAIL_PATTERN = r'^[^@\s,;<>"]+@[^@\s,;<>"]+$'
+# A plain dot-atom local part and a host name with a dot. Comments, quotes, lists and
+# address literals are out: a mail program reads such a text as another address, which
+# would have a count of its own. Only ASCII: lower() and mail servers do not agree on more.
+_ATOM = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_ADDRESS = re.compile(rf"(?=[^@]{{1,64}}@){_ATOM}(?:\.{_ATOM})*@(?:{_LABEL}\.)+(?![0-9]+$){_LABEL}")
+
+
+def _normalize_address(value: str) -> str:
+    """Return the one form of an address that is counted, stored and sent to."""
+    address = value.strip()
+    # "=?" starts an encoded word, which the writer of a mail header decodes.
+    if _ADDRESS.fullmatch(address) is None or "=?" in address or parseaddr(address)[1] != address:
+        raise ValueError("not an email address")
+    return address.lower()
 
 
 class _Email(BaseModel):
-    email: str = Field(max_length=254, pattern=_EMAIL_PATTERN)
+    email: Annotated[str, Field(max_length=254), AfterValidator(_normalize_address)]
 
 
 class _Token(BaseModel):
@@ -215,7 +231,8 @@ class _NewPassword(_Token):
 
 
 class _SignUp(_NewPassword):
-    name: str = Field(min_length=1, max_length=255)
+    # No control characters: PostgreSQL stores no NUL, and a mail header no line break.
+    name: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class _Query(BaseModel):
@@ -289,7 +306,7 @@ def register_account_routes(router: Router, routes: AccountRoutes) -> None:
         payload: _Email, request: Request, background: BackgroundTasks, limits: _Limits
     ) -> dict[str, str]:
         await limits.mail("signup", request, payload.email)
-        await _send_later("signup", payload.email.lower(), background)
+        await _send_later("signup", payload.email, background)
         return _Accepted
 
     async def confirm_sign_up(

@@ -34,9 +34,10 @@ def _account(email: str) -> str:
 class AuthLimits:
     """Counts requests by client address and by account, with tivu's rate limiter.
 
-    A request that is refused does not count. The order of the counters matters: an
-    address that is already stopped for an account adds nothing to that account, so
-    one client cannot use up the limit that protects the user.
+    A counter does not count what it refuses, and the counters after it do not see
+    the request. So the order matters: an address that is already stopped for an
+    account adds nothing to that account, so one client cannot use up the limit that
+    protects the user.
     """
 
     __slots__ = ("_config", "_limiter")
@@ -62,9 +63,17 @@ class AuthLimits:
         await self._limiter.reset(f"tivu_auth:{self._pair(request, email)}")
 
     async def mail(self, action: str, request: Request, email: str) -> None:
-        """Count a request that sends a mail, by client and by the address it names."""
+        """Count a request that sends a mail, or raise HTTP 429.
+
+        Each ``action`` counts for itself, so sign-up requests do not use up the
+        password resets of an address. One client gets one mail less than the
+        address has, so it cannot use up all of them.
+        """
         await self.request(action, request)
-        await self._hit(f"mail:{_account(email)}", self._config.mail_limit)
+        count, window = self._config.mail_limit
+        key = f"{action}:{_account(email)}"
+        await self._hit(f"mail:{_client(request)}:{key}", (max(1, count - 1), window))
+        await self._hit(f"mail:{key}", self._config.mail_limit)
 
     def _pair(self, request: Request, email: str) -> str:
         return f"login:{_client(request)}:{_account(email)}"

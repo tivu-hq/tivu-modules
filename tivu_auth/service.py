@@ -53,7 +53,7 @@ class AuthConfig:
     address_limit: Limit = (100, timedelta(minutes=15))
     """Requests of one client address, counted for login and for each account route."""
     mail_limit: Limit = (3, timedelta(hours=1))
-    """Mails that the account routes send to one address."""
+    """Mails of one kind to one address; one client can ask for one less than that."""
     password_min_length: int = 8
     """For passwords set through the account routes."""
     password_max_length: int = 128

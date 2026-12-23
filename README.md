@@ -42,9 +42,11 @@ app = create_app(
 and email verification are added only when you ask for them:
 
 ```python
+import asyncio
+
 from tivu.core import Env, compose
-from tivu.db import DatabaseConfig, DatabaseModule
-from tivu.hosting import AppOptions, create_app
+from tivu.db import DatabaseConfig, DatabaseModule, Migrator
+from tivu.hosting import AppOptions, create_app, run_with_lifespan
 from tivu.mail import MailModule, SmtpMailTransport
 from tivu.security import SecurityModule
 from tivu.sessions import SessionModule
@@ -64,11 +66,16 @@ app = create_app(
         UsersModule(),
         AuthModule(routes=AccountRoutes(base_url="https://app.example.com", signup=True)),
     ),
-    options=AppOptions(env=Env.from_environ()),  # APP_KEY: `tivu key:generate`
+    options=AppOptions(env=Env.from_environ(dotenv_path=".env")),
 )
+
+if __name__ == "__main__":  # `python main.py` creates and updates the tables
+    asyncio.run(run_with_lifespan(app, lambda container: container.get(Migrator).migrate()))
 ```
 
-Run `python main.py migrate` once. `SmtpMailTransport` needs `tivu[mail]`.
+Install `tivu[mail,server]` with the two modules. `tivu key:generate` writes `APP_KEY` to `.env`,
+`python main.py` runs the migrations (tivu 0.0.3 has no `migrate` command) and `tivu serve`
+starts the app.
 
 | `POST /api/auth/...` | JSON body | Answer |
 |---|---|---|
@@ -81,6 +88,12 @@ Run `python main.py migrate` once. `SmtpMailTransport` needs `tivu[mail]`.
 
 `signup` and `signup/confirm` exist only with `signup=True`. A password has 8 to 128
 characters (`AuthConfig.password_min_length`, `password_max_length`), else the answer is 422.
+
+An address is trimmed and lowercased, then counted, looked up and mailed in that form. The
+routes take a plain address only, such as `ada+news@mail.example.org`: ASCII, a domain with
+a dot, no quotes, comments or IP addresses. Everything else gets 422. That includes non-ASCII
+addresses: write such a domain in its `xn--` form; a non-ASCII local part cannot use these
+routes.
 
 The links in the mails lead to pages of your app, which send the values on:
 
@@ -135,11 +148,16 @@ cookie asks a browser that has a session for the `X-CSRF-Token` header here too.
 | `login_limit` | 10 in 15 minutes | attempts of one client address for one account; a good password resets it |
 | `account_limit` | 100 in an hour | attempts for one account, from all addresses |
 | `address_limit` | 100 in 15 minutes | requests of one client address, for login and for each account route |
-| `mail_limit` | 3 in an hour | mails to one address, over all the routes that send one |
+| `mail_limit` | 3 in an hour | requests for one address, for each of sign-up, reset and verification |
 
 One client is stopped by `login_limit` long before it can use up `account_limit`, so it
 cannot lock the user out. Many addresses together can, for as long as they keep at it; the
 limit fills again with time. An IPv6 address counts as its `/64` network.
+
+For a mail, one client can ask for one less than `mail_limit` (2 by default), so it cannot
+use up all of an address's mails; a few clients together can. Sign-up requests do not use up
+the password resets. A `+tag` or a dot can make many addresses for one mailbox, and each
+counts for itself: `address_limit` is then what limits the sender.
 
 **Behind a proxy** every client has the proxy's address, so all share one limit. Trust the
 proxy's `X-Forwarded-For`:
@@ -217,7 +235,8 @@ tenant-scoped hub, wrap the function and return `(identity, tenant_id)`.
 ### API tokens
 
 API tokens are kept in the table `tivu_auth_api_tokens`, so they need a database: compose
-`DatabaseModule` and run `python main.py migrate`. Without one, sessions work and
+`DatabaseModule` and run the migrations (`Migrator.migrate()`, as in
+[Account routes](#account-routes)). Without one, sessions work and
 `issue_api_token` raises `TivuError`. Only a SHA-256 of each token is stored.
 
 ```python
@@ -234,7 +253,7 @@ await auth.revoke_api_tokens(user_id)  # all of them
 the next one is made for that user.
 
 **Upgrade:** every API token issued before this version is refused; issue new ones.
-`issue_api_token` is now async: add `await`. Run `python main.py migrate`: until then,
+`issue_api_token` is now async: add `await`. Run the migrations: until then,
 requests with a bearer token fail. `tivu-auth` now installs `tivu[db]`. An app without a
 database has no API tokens any more.
 
@@ -247,7 +266,7 @@ await auth.logout_everywhere(user_id)  # False: no such user
 All sessions, API tokens and reset tokens of the user end; the password stays. To keep the
 session of the current request, sign it in again, as after a password change below.
 
-**Upgrade:** `tivu-users` has a new column: run `python main.py migrate` before the new
+**Upgrade:** `tivu-users` has a new column: run the migrations before the new
 version serves requests, else it cannot read users. Sessions from before the upgrade end.
 
 ### Reset a password
