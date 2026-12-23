@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
 
@@ -17,6 +18,8 @@ class UserIdentity:
     roles: frozenset[str] = frozenset()
     permissions: frozenset[str] = frozenset()
     is_authenticated: bool = True
+    auth_stamp: str | None = None
+    """Changes with the password, so that ``tivu-auth`` can end sessions and tokens."""
 
     def has_role(self, role: str) -> bool:
         """Return True if this identity carries ``role``."""
@@ -50,6 +53,8 @@ class User:
             roles=self.roles,
             permissions=self.permissions,
             is_authenticated=True,
+            # The hash has a random salt, so its digest says nothing about the password.
+            auth_stamp=sha256(self.password_hash.encode()).hexdigest()[:32],
         )
 
     def to_public_dict(self) -> dict[str, Any]:

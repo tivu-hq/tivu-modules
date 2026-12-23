@@ -36,6 +36,68 @@ app = create_app(
 )
 ```
 
+## What ends when
+
+Sessions, API tokens and password reset tokens hold the **stamp** of their user. The stamp is
+a short text that changes with the password. `tivu-users` makes it from the password hash
+(128 bits of SHA-256). It is no secret: the hash has a random salt, so someone who reads a
+session store cannot get the hash or test passwords with the stamp.
+
+| Event | Sessions | API tokens | Reset tokens |
+|---|---|---|---|
+| Password changed or reset | end | end | end, the used one too |
+| User deactivated | refused | refused | refused |
+| User deleted | end | end | end |
+| Logout | that session ends | stay | stay |
+
+Things end at their next use. A deactivated user who is activated again gets back the
+sessions and tokens that have not expired. One API token cannot be revoked alone, and there
+is no "log out everywhere" without a password change.
+
+**Upgrade:** sessions and API tokens from before this version have no stamp. With
+`tivu-users` they are refused, so users log in again. Old reset tokens are always refused.
+Upgrade `tivu-auth` and `tivu-users` together.
+
+### Reset a password
+
+```python
+user = await users.find_by_email(email)
+token = None if user is None else await auth.create_password_reset_token(user.id)
+if token is not None:  # None: no active user; answer the same in both cases
+    ...  # mail a link with the token
+
+# later, with the token from the link
+await auth.reset_password(token, new_password)  # HTTP 400 if the token is used or expired
+```
+
+### Change your own password
+
+All sessions of the user end, this one too, unless you sign it in again:
+
+```python
+await users.update_password(user_id, new_password)
+identity = await users.find_by_id(user_id)  # read again: it has the new stamp
+if identity is not None:
+    auth.sign_in(current_session(), identity)
+```
+
+Call `auth.sign_in` also when you log a user in without `auth.login` (for example after
+OAuth). With a stamp, a session where you only set the user id is refused.
+
+### Your own `UserProvider`
+
+- **Stamp:** give the identities of `find_by_id` and `find_by_credentials` an
+  `auth_stamp: str` attribute, read with the same row as the user. A hash of a salted
+  password hash works, and so does a version number as text. Use a keyed hash if your
+  password hashes have no salt. If you wrap or replace identities, keep the attribute.
+- **Without a stamp**, sessions and API tokens work, but a password change does **not** end
+  them, and `create_password_reset_token` raises `TivuError`.
+- **Reset in one step:** add `replace_password(user_id, new_password, *, auth_stamp) -> bool`
+  (see `tivu_auth.PasswordReplacer`): change the password only if the user is active and
+  still has that stamp, in one `UPDATE`. Without it, `reset_password` raises `TivuError`.
+  You can call `verify_password_reset_token` and change the password yourself, but then two
+  requests with the same token can both succeed.
+
 ## Development
 
 ```bash

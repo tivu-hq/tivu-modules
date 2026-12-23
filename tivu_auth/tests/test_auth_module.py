@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -14,12 +15,14 @@ from tivu.core import (
     Module,
     ModuleMeta,
     ServiceCollection,
+    TivuError,
     compose,
     current_context,
 )
 from tivu.hosting import AppOptions, Router
 from tivu.security import (
     BasicIdentity,
+    Encrypter,
     Identity,
     KeyRing,
     SecurityModule,
@@ -74,11 +77,31 @@ def _make_provider() -> _StubUserProvider:
     return _StubUserProvider({"ada@example.com": ("s3cr3t!", ada)})
 
 
+@dataclass(frozen=True, slots=True)
+class _StampedIdentity(BasicIdentity):
+    auth_stamp: str | None = None
+
+
+class _StampedProvider(_StubUserProvider):
+    """A provider of an app's own that gives a stamp and nothing else."""
+
+    def __init__(self, stamp: str | None = "stamp-1") -> None:
+        ada = _StampedIdentity(id="user-ada", auth_stamp=stamp)
+        super().__init__({"ada@example.com": ("s3cr3t!", ada)})
+
+    def set_stamp(self, stamp: str | None) -> None:
+        password, identity = self._by_email["ada@example.com"]
+        identity = replace(identity, auth_stamp=stamp)
+        self._by_email["ada@example.com"] = (password, identity)
+        self._by_id[identity.id] = identity
+
+
 def _make_test_app(
     *,
     clock: FrozenClock | None = None,
     auth_config: AuthConfig | None = None,
     api_routes: Any = None,
+    provider: _StubUserProvider | None = None,
 ) -> tuple[TestApp, FrozenClock, MemorySessionStore]:
     effective_clock = clock or FrozenClock(datetime(2026, 6, 1, 12, 0, tzinfo=UTC))
     store = MemorySessionStore(clock=effective_clock)
@@ -88,7 +111,7 @@ def _make_test_app(
     composition = compose(
         SecurityModule(),
         SessionModule(config=session_config, store=store),
-        _StubUserProviderModule(_make_provider()),
+        _StubUserProviderModule(provider or _make_provider()),
         AuthModule(config=auth_config),
     )
     app = TestApp(
@@ -219,7 +242,7 @@ async def test_email_verification_url_and_password_reset_token() -> None:
         verification_ttl=timedelta(hours=2),
         password_reset_ttl=timedelta(minutes=15),
     )
-    test_app, clock, _store = _make_test_app(auth_config=config)
+    test_app, clock, _store = _make_test_app(auth_config=config, provider=_StampedProvider())
     with test_app:
         auth = test_app.container.get(AuthService)
 
@@ -234,21 +257,23 @@ async def test_email_verification_url_and_password_reset_token() -> None:
         assert exc_tampered.value.status_code == 400
 
         # Password reset token: valid before expiry, rejected as API token.
-        reset_token = auth.create_password_reset_token("user-ada")
-        assert auth.verify_password_reset_token(reset_token) == "user-ada"
+        reset_token = await auth.create_password_reset_token("user-ada")
+        assert reset_token is not None
+        assert await auth.verify_password_reset_token(reset_token) == "user-ada"
+        assert await auth.create_password_reset_token("user-eve") is None
         assert await auth.verify_api_token(reset_token) is None
 
         # API token cannot be used as a password reset token.
         ada = await auth.authenticate("ada@example.com", "s3cr3t!")
         api_token = auth.issue_api_token(ada)
         with pytest.raises(HttpError) as exc_wrong_typ:
-            auth.verify_password_reset_token(api_token)
+            await auth.verify_password_reset_token(api_token)
         assert exc_wrong_typ.value.status_code == 400
 
         # Advance past password_reset_ttl (15m): reset token expires, verify URL still valid.
         clock.advance(timedelta(minutes=16))
         with pytest.raises(HttpError) as exc_reset_exp:
-            auth.verify_password_reset_token(reset_token)
+            await auth.verify_password_reset_token(reset_token)
         assert exc_reset_exp.value.status_code == 400
         assert auth.verify_email_url(verify_url) == "user-ada"
 
@@ -305,3 +330,89 @@ def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
         with pytest.raises(HttpError) as exc_wrong_purpose:
             auth.verify_email_url(wrong_purpose)
         assert exc_wrong_purpose.value.status_code == 400
+
+
+def _sign_in(client: Any) -> dict[str, str]:
+    """Log the client in by cookie and return the headers of a new API token."""
+    credentials = {"email": "ada@example.com", "password": "s3cr3t!"}
+    assert client.post("/api/auth/login", json=credentials).status_code == 200
+    token = client.post("/api/auth/token", json=credentials).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.parametrize("new_stamp", ["stamp-2", None])
+def test_a_new_stamp_ends_sessions_and_api_tokens(new_stamp: str | None) -> None:
+    provider = _StampedProvider()
+    test_app, _clock, _store = _make_test_app(provider=provider)
+    with test_app as client:
+        headers = _sign_in(client)
+        assert client.get("/api/auth/me").status_code == 200
+        assert client.get("/api/auth/me", headers=headers).status_code == 200
+
+        provider.set_stamp(new_stamp)
+
+        assert client.get("/api/auth/me").status_code == 401
+        assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+def test_sessions_and_api_tokens_of_the_old_version_are_refused() -> None:
+    def extra_routes(r: Router) -> None:
+        def old_login(session: Session) -> dict[str, str]:
+            session.set("_auth_user_id", "user-ada")
+            return {}
+
+        r.post("/old-login", old_login)
+
+    test_app, clock, _store = _make_test_app(api_routes=extra_routes, provider=_StampedProvider())
+    with test_app as client:
+        assert client.post("/api/old-login").status_code == 200
+        assert client.get("/api/auth/me").status_code == 401
+
+        expires = int(clock.now().timestamp()) + 60
+        old = test_app.container.get(Encrypter).encrypt_json(
+            {"sub": "user-ada", "exp": expires, "typ": "api"}
+        )
+        headers = {"Authorization": f"Bearer {old}"}
+        assert client.get("/api/auth/me", headers=headers).status_code == 401
+
+
+async def test_old_reset_tokens_are_refused() -> None:
+    test_app, clock, _store = _make_test_app(provider=_StampedProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        expires = int(clock.now().timestamp()) + 60
+        old = test_app.container.get(Encrypter).encrypt_json(
+            {"sub": "user-ada", "exp": expires, "typ": "reset"}
+        )
+        with pytest.raises(HttpError):
+            await auth.verify_password_reset_token(old)
+
+
+@pytest.mark.parametrize("provider", [_make_provider(), _StampedProvider(stamp=None)])
+async def test_without_a_stamp_no_reset_token_is_made(provider: _StubUserProvider) -> None:
+    test_app, _clock, _store = _make_test_app(provider=provider)
+    with test_app as client:
+        headers = _sign_in(client)
+        assert client.get("/api/auth/me").status_code == 200
+        assert client.get("/api/auth/me", headers=headers).status_code == 200
+        with pytest.raises(TivuError, match="auth_stamp"):
+            await test_app.container.get(AuthService).create_password_reset_token("user-ada")
+
+
+async def test_a_stamp_that_is_not_text_is_an_error() -> None:
+    provider = _StampedProvider(stamp=3)  # ty: ignore[invalid-argument-type]
+    test_app, _clock, _store = _make_test_app(provider=provider)
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        with pytest.raises(TypeError, match="auth_stamp"):
+            await auth.create_password_reset_token("user-ada")
+
+
+async def test_reset_password_needs_a_provider_that_can_replace_it() -> None:
+    test_app, _clock, _store = _make_test_app(provider=_StampedProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        token = await auth.create_password_reset_token("user-ada")
+        assert token is not None
+        with pytest.raises(TivuError, match="replace_password"):
+            await auth.reset_password(token, "new-password")

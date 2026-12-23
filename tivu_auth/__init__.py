@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from tivu_auth.middleware import AuthMiddleware
 from tivu_auth.module import AuthModule
-from tivu_auth.service import AuthConfig, AuthService
+from tivu_auth.service import AuthConfig, AuthService, PasswordReplacer
 
 __all__ = [
     "AuthConfig",
     "AuthMiddleware",
     "AuthModule",
     "AuthService",
+    "PasswordReplacer",
 ]
