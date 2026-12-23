@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-import tomllib
+import importlib.metadata
+import inspect
+import runpy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -472,10 +474,12 @@ async def test_find_by_credentials_invokes_verify_for_unknown_and_inactive_users
         await app.__aexit__(None, None, None)
 
 
-def test_the_module_has_the_version_of_its_package() -> None:
-    project = Path(__file__).parents[1] / "pyproject.toml"
-    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
-    assert UsersModule.meta.version == expected
+def test_the_module_has_the_version_of_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Run the module file again with another installed version: a number written in
+    # the code would pass a comparison with today's pyproject.toml.
+    monkeypatch.setattr(importlib.metadata, "version", {"tivu-users": "9.8.7"}.__getitem__)
+    module = runpy.run_path(inspect.getfile(UsersModule))
+    assert module["UsersModule"].meta.version == "9.8.7"
 
 
 async def test_rows_written_by_the_first_release_are_read_and_sorted() -> None:

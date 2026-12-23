@@ -74,12 +74,16 @@ await auth.reset_password(token, new_password)  # HTTP 400 if the token is used 
 ### Verify an email address
 
 ```python
-url = auth.create_email_verification_url(user.id, user.email)
-...  # mail it
+path = auth.create_email_verification_url(user.id, user.email)
+...  # mail it with your site in front: f"https://example.com{path}"
 
-# in the route of the link (base_path, by default /api/auth/verify-email)
-user_id = await auth.verify_email(str(request.url))  # HTTP 400 if expired or not valid
+# in the route of the link: you add it, at base_path (by default /api/auth/verify-email)
+link = f"/api/auth/verify-email?{request.url.query}"
+user_id = await auth.verify_email(link)  # HTTP 400 if expired or not valid
 ```
+
+Give `verify_email` the `base_path` you signed, plus the query. The signature covers that text,
+so `str(request.url)`, which has a scheme and a host, is refused.
 
 The link counts for that address only: if the user has another one by now, it is refused.
 

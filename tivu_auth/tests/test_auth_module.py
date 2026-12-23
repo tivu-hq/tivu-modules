@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-import tomllib
+import importlib.metadata
+import inspect
+import runpy
+import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+from fastapi import Request
 from tivu.core import (
     Clock,
     Env,
@@ -239,10 +244,12 @@ def test_bearer_token_issue_verify_and_expiry_with_frozen_clock() -> None:
         assert r_expired.status_code == 401
 
 
-def test_the_module_has_the_version_of_its_package() -> None:
-    project = Path(__file__).parents[1] / "pyproject.toml"
-    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
-    assert AuthModule.meta.version == expected
+def test_the_module_has_the_version_of_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Run the module file again with another installed version: a number written in
+    # the code would pass a comparison with today's pyproject.toml.
+    monkeypatch.setattr(importlib.metadata, "version", {"tivu-auth": "9.8.7"}.__getitem__)
+    module = runpy.run_path(inspect.getfile(AuthModule))
+    assert module["AuthModule"].meta.version == "9.8.7"
 
 
 class _VerifyingProvider(_StampedProvider):
@@ -274,6 +281,32 @@ async def test_a_verification_link_counts_for_its_email_address_only() -> None:
             await auth.verify_email(url)
         assert changed.value.status_code == 400
         assert provider.verified == ["ada@example.com"]
+
+
+async def test_the_readme_route_verifies_the_link_it_mails() -> None:
+    readme = (Path(__file__).parents[2] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Verify an email address")[1]
+    route = section.split("```python\n")[1].split("```")[0].split("# in the route")[1]
+    body = textwrap.indent("# " + route.strip() + "\nreturn user_id", "    ")
+    namespace: dict[str, Any] = {}
+    exec(f"async def route(request, auth):\n{body}", namespace)
+
+    test_app, _clock, _store = _make_test_app(provider=_VerifyingProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        path = auth.create_email_verification_url("user-ada", "ada@example.com")
+        # What the app gets when the reader opens the mailed link
+        request = Request(
+            {
+                "type": "http",
+                "scheme": "https",
+                "server": ("example.com", 443),
+                "path": "/api/auth/verify-email",
+                "query_string": urlsplit(path).query.encode(),
+                "headers": [],
+            }
+        )
+        assert await namespace["route"](request, auth) == "user-ada"
 
 
 async def test_a_verification_link_does_not_take_the_email_of_another_token() -> None:

@@ -212,6 +212,10 @@ class AuthService:
     async def verify_email(self, url: str) -> str:
         """Record the email address of a verification URL and return the ``user_id``.
 
+        ``url`` is the ``base_path`` that was signed plus the query of the request.
+        The signature covers the text, so the absolute URL of a request does not
+        match a relative ``base_path``.
+
         Raise HTTP 400 for a URL that is not valid, and when the user has another
         address by now. A URL works again until it expires, for the same address,
         so a mail scanner that opens it does not use it up. The provider must be an
