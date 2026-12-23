@@ -180,13 +180,38 @@ session store cannot get the hash or test passwords with the stamp.
 | API token revoked | stay | that token ends | stay |
 | Log out everywhere | end | end | end |
 
-Things end at their next use; an open websocket keeps its user until it closes. A deactivated
+Things end at their next use; an open websocket keeps its user until it closes, see
+[Websockets](#websockets). A deactivated
 user who is activated again gets back the sessions and tokens that have not expired.
 
 **Upgrade:** sessions and API tokens from before this version have no stamp. With
 `tivu-users` they are refused, so users log in again. Old reset tokens are always refused.
 Upgrade `tivu-auth` and `tivu-users` together. `create_password_reset_token` and
 `verify_password_reset_token` are now async: add `await`, or the check does not run.
+
+### Websockets
+
+`websocket_identity` tells who a websocket is, by its `Authorization: Bearer` token or else its
+session cookie, and reads the login again on each call. Give it to the broadcaster:
+
+```python
+from tivu.broadcast import Broadcaster
+from tivu_auth import websocket_identity
+
+app.container.get(Broadcaster).mount_websocket(app, identity_resolver=websocket_identity)
+```
+
+In tivu 0.0.3 this decides who the socket is when it connects. The next tivu also has
+`recheck_seconds`, which asks again while the socket is open and closes it when the user
+logged out, changed the password, was deactivated or lost the token:
+
+```text
+mount_websocket(app, identity_resolver=websocket_identity, recheck_seconds=60)
+```
+
+A browser sends the session cookie from any page: `mount_websocket` checks the `Origin`. In
+a websocket route of your own, check it yourself, or add `CsrfMiddleware`. With a
+tenant-scoped hub, wrap the function and return `(identity, tenant_id)`.
 
 ### API tokens
 

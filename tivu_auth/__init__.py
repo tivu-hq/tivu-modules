@@ -14,6 +14,7 @@ from tivu_auth.service import (
     SessionEnder,
 )
 from tivu_auth.tokens import ApiToken
+from tivu_auth.websocket import websocket_identity
 
 __all__ = [
     "AccountProvider",
@@ -29,4 +30,5 @@ __all__ = [
     "SessionEnder",
     "auth_migrations",
     "default_mail",
+    "websocket_identity",
 ]
