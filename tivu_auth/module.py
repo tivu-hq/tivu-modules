@@ -45,7 +45,8 @@ class _CredentialsPayload(BaseModel):
 
 
 class _TokenPayload(_CredentialsPayload):
-    name: str = Field("", max_length=NAME_MAX_LENGTH)
+    # PostgreSQL stores no NUL.
+    name: str = Field("", max_length=NAME_MAX_LENGTH, pattern=r"^[^\x00]*$")
 
 
 def _serialize_identity(identity: Identity) -> dict[str, object]:

@@ -167,3 +167,16 @@ async def test_the_limiter_of_the_app_is_used(make_app: MakeApp) -> None:
         await app.post("/api/auth/login", json={"email": EMAIL, "password": PASSWORD})
         assert backend.keys
         assert all(key.startswith("tivu_auth:") and "@" not in key for key in backend.keys)
+
+
+@pytest.mark.parametrize("path", ["/api/auth/login", "/api/auth/token"])
+async def test_a_nul_in_the_email_is_a_wrong_password(make_app: MakeApp, path: str) -> None:
+    async with make_app() as app:  # PostgreSQL takes no NUL in a query
+        body = {"email": f"\x00{EMAIL}", "password": PASSWORD}
+        assert (await app.post(path, json=body)).status_code == 401
+
+
+async def test_a_token_name_with_a_nul_is_refused(make_app: MakeApp) -> None:
+    async with make_app() as app:
+        body = {"email": EMAIL, "password": PASSWORD, "name": "a\x00b"}
+        assert (await app.post("/api/auth/token", json=body)).status_code == 422

@@ -93,7 +93,8 @@ An address is trimmed and lowercased, then counted, looked up and mailed in that
 routes take a plain address only, such as `ada+news@mail.example.org`: ASCII, a domain with
 a dot, no quotes, comments or IP addresses. Everything else gets 422. That includes non-ASCII
 addresses: write such a domain in its `xn--` form; a non-ASCII local part cannot use these
-routes.
+routes. A user whose stored address they refuse, such as `admin@localhost`, can still log in,
+but needs a password reset [of your own](#reset-a-password).
 
 The links in the mails lead to pages of your app, which send the values on:
 
@@ -129,7 +130,8 @@ the link can make the account again.
 
 **With a queue** (`JobsModule`), the request queues a job and a worker sends the mail: run one,
 with a queue that processes share. Without a worker no mail is sent, also with the in-memory
-queue. A queued job holds the address, never a token. Without a
+queue. A queued job holds the address, never a token, and so does the record of a job that failed
+three times. Without a
 queue the web process sends after the answer, and a mail that fails is logged and lost: the
 user asks again.
 
@@ -155,7 +157,8 @@ cannot lock the user out. Many addresses together can, for as long as they keep 
 limit fills again with time. An IPv6 address counts as its `/64` network.
 
 For a mail, one client can ask for one less than `mail_limit` (2 by default), so it cannot
-use up all of an address's mails; a few clients together can. Sign-up requests do not use up
+use up all of an address's mails; a few clients together can, and with a `mail_limit` of 1 so
+can one. Sign-up requests do not use up
 the password resets. A `+tag` or a dot can make many addresses for one mailbox, and each
 counts for itself: `address_limit` is then what limits the sender.
 
@@ -264,7 +267,8 @@ await auth.logout_everywhere(user_id)  # False: no such user
 ```
 
 All sessions, API tokens and reset tokens of the user end; the password stays. To keep the
-session of the current request, sign it in again, as after a password change below.
+session of the current request, sign it in again, as after a password change below. A reset
+link that was sent to an old address still works: call this when your app changes an address.
 
 **Upgrade:** `tivu-users` has a new column: run the migrations before the new
 version serves requests, else it cannot read users. Sessions from before the upgrade end.

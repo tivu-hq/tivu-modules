@@ -67,7 +67,7 @@ class AuthLimits:
 
         Each ``action`` counts for itself, so sign-up requests do not use up the
         password resets of an address. One client gets one mail less than the
-        address has, so it cannot use up all of them.
+        address has, so it cannot use up all of them, unless the address has only one.
         """
         await self.request(action, request)
         count, window = self._config.mail_limit

@@ -163,6 +163,8 @@ class DatabaseUserProvider:
     async def find_by_email(self, email: str) -> User | None:
         """Return the :class:`User` matching ``email`` (case-insensitive), or None."""
         normalized_email = _normalize_email(email)
+        if "\x00" in normalized_email:  # no address has one, and PostgreSQL refuses the query
+            return None
         row = await self._users().where("email", normalized_email).first()
         return _row_to_user(row) if row is not None else None
 
