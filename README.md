@@ -16,9 +16,9 @@ Each module is an independently versioned, flat single-folder Python wheel that 
 `tivu-auth` never imports `tivu-users`. Both depend only on core `tivu` protocols (`tivu.security.UserProvider` and `tivu.security.Identity`), so apps can use `tivu-auth` with `tivu-users` OR with their own custom `User` model and `UserProvider`.
 
 ```python
-from tivu.core import compose
+from tivu.core import Env, compose
 from tivu.db import DatabaseConfig, DatabaseModule
-from tivu.hosting import create_app
+from tivu.hosting import AppOptions, create_app
 from tivu.security import SecurityModule
 from tivu.sessions import SessionModule
 from tivu_auth import AuthModule
@@ -31,7 +31,8 @@ app = create_app(
         SessionModule(),
         UsersModule(),
         AuthModule(),
-    )
+    ),
+    options=AppOptions(env=Env.from_environ()),  # APP_KEY: `tivu key:generate`
 )
 ```
 

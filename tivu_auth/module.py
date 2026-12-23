@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import BaseModel
-from tivu.core import Clock, HttpError, Module, ModuleMeta, ServiceCollection
+from tivu.core import Clock, Module, ModuleMeta, ServiceCollection
 from tivu.hosting import (
     STAGED_MIDDLEWARE,
     CurrentContext,
@@ -16,6 +16,7 @@ from tivu.hosting import (
 )
 from tivu.security import Encrypter, Identity, UrlSigner, UserProvider
 from tivu.sessions import current_session
+from tivu.support import HttpError
 
 from tivu_auth.middleware import AuthMiddleware
 from tivu_auth.service import AuthConfig, AuthService

@@ -11,7 +11,6 @@ from tivu.core import (
     Clock,
     Env,
     FrozenClock,
-    HttpError,
     Module,
     ModuleMeta,
     ServiceCollection,
@@ -28,6 +27,7 @@ from tivu.security import (
     UserProvider,
 )
 from tivu.sessions import MemorySessionStore, Session, SessionConfig, SessionModule
+from tivu.support import HttpError
 from tivu.testing import TestApp
 
 from tivu_auth import AuthConfig, AuthMiddleware, AuthModule, AuthService

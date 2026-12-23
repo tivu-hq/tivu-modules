@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from urllib.parse import parse_qsl, urlsplit
 
-from tivu.core import Clock, HttpError, SystemClock
+from tivu.core import Clock, SystemClock
 from tivu.security import (
     Encrypter,
     Identity,
@@ -16,6 +16,7 @@ from tivu.security import (
     UserProvider,
 )
 from tivu.sessions import Session
+from tivu.support import HttpError
 
 _TOKEN_TYPE_API = "api"
 _TOKEN_TYPE_RESET = "reset"

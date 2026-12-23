@@ -11,7 +11,6 @@ from tivu.core import (
     Container,
     Env,
     FrozenClock,
-    HttpError,
     Module,
     ModuleMeta,
     compose,
@@ -27,6 +26,7 @@ from tivu.security import (
     SecurityModule,
     UserProvider,
 )
+from tivu.support import HttpError
 from tivu.testing import AsyncTestApp, TestApp
 
 from tivu_users import (

@@ -3,7 +3,7 @@ name = "tivu-auth"
 version = "0.0.1"
 description = "Session, bearer token, email verification, and password reset authentication for tivu"
 requires-python = ">=3.12"
-dependencies = ["tivu[web]>=0.0.1"]
+dependencies = ["tivu[web]>=0.0.3"]
 
 [project.entry-points."tivu.modules"]
 auth = "tivu_auth:AuthModule"
