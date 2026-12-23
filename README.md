@@ -71,6 +71,22 @@ if token is not None:  # None: no active user; answer the same in both cases
 await auth.reset_password(token, new_password)  # HTTP 400 if the token is used or expired
 ```
 
+### Verify an email address
+
+```python
+url = auth.create_email_verification_url(user.id, user.email)
+...  # mail it
+
+# in the route of the link (base_path, by default /api/auth/verify-email)
+user_id = await auth.verify_email(str(request.url))  # HTTP 400 if expired or not valid
+```
+
+The link counts for that address only: if the user has another one by now, it is refused.
+
+**Upgrade:** `create_email_verification_url` now needs the address, and `verify_email_url` is
+gone: `verify_email` also records the result, so remove your call to `mark_email_verified`.
+Links mailed before the upgrade are refused; send new ones.
+
 ### Change your own password
 
 All sessions of the user end, this one too, unless you sign it in again:
@@ -98,6 +114,8 @@ OAuth). With a stamp, a session where you only set the user id is refused.
   still has that stamp, in one `UPDATE`. Without it, `reset_password` raises `TivuError`.
   You can call `verify_password_reset_token` and change the password yourself, but then two
   requests with the same token can both succeed.
+- **Email verification:** `verify_email` needs `mark_email_verified(user_id, *, email) -> bool`
+  (see `tivu_auth.EmailVerifier`): record it only if the user still has that address.
 
 ## Development
 

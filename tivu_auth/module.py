@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
 from typing import Annotated
 
 from pydantic import BaseModel
@@ -40,7 +41,7 @@ class AuthModule(Module):
 
     meta = ModuleMeta(
         name="tivu_auth",
-        version="0.0.1",
+        version=version("tivu-auth"),
         depends_on=("tivu_security", "tivu_sessions"),
     )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from tivu.core import (
     ModuleMeta,
     compose,
 )
-from tivu.db import DatabaseConfig, DatabaseModule, Migrator
+from tivu.db import Database, DatabaseConfig, DatabaseModule, Migrator
 from tivu.hosting import AppOptions, create_app
 from tivu.security import (
     Argon2Hasher,
@@ -222,6 +223,14 @@ async def test_update_user_verify_email_update_password_and_delete() -> None:
         verified = await provider.get_user(user.id)
         assert verified is not None
         assert verified.email_verified_at == clock.now()
+
+        # Only for the address the user has now
+        clock.advance(timedelta(minutes=5))
+        assert await provider.mark_email_verified(user.id, email="old@example.com") is False
+        unchanged = await provider.get_user(user.id)
+        assert unchanged is not None
+        assert unchanged.email_verified_at == verified.email_verified_at
+        assert await provider.mark_email_verified(user.id, email=" Carol@Example.com") is True
 
         # Update password
         assert await provider.update_password(user.id, "new-password") is True
@@ -459,5 +468,34 @@ async def test_find_by_credentials_invokes_verify_for_unknown_and_inactive_users
         )
         assert spy.hash_calls == hash_calls_before + 1
         assert spy.verify_calls == verify_calls_before + 2
+    finally:
+        await app.__aexit__(None, None, None)
+
+
+def test_the_module_has_the_version_of_its_package() -> None:
+    project = Path(__file__).parents[1] / "pyproject.toml"
+    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    assert UsersModule.meta.version == expected
+
+
+async def test_rows_written_by_the_first_release_are_read_and_sorted() -> None:
+    """0.0.1 let sqlite3 write the datetimes: ISO text with an offset."""
+    app, provider, clock = await _boot_app()
+    try:
+        old = await provider.create_user(email="old@example.com", name="Old", password="pw")
+        written = clock.now()
+        text = written.isoformat(" ")
+        await (
+            app.container.get(Database)
+            .table("tivu_users")
+            .update({"created_at": text, "email_verified_at": text})
+        )
+        clock.advance(timedelta(seconds=1))
+        new = await provider.create_user(email="new@example.com", name="New", password="pw")
+
+        users = await provider.list_users()
+        assert [user.id for user in users] == [old.id, new.id]
+        assert [user.created_at for user in users] == [written, clock.now()]
+        assert users[0].email_verified_at == written
     finally:
         await app.__aexit__(None, None, None)

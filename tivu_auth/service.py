@@ -27,6 +27,8 @@ _STAMP_CLAIM = "stamp"
 _PURPOSE_PARAM = "purpose"
 _PURPOSE_EMAIL_VERIFICATION = "email-verification"
 _EXPIRES_PARAM = "expires"
+_EMAIL_PARAM = "email"
+_TOKEN_TYPE_EMAIL = "email"
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +67,10 @@ def _invalid_reset_token() -> HttpError:
     return HttpError(400, "Bad Request", detail="Invalid or expired password reset token")
 
 
+def _invalid_verification_link() -> HttpError:
+    return HttpError(400, "Bad Request", detail="Invalid or expired verification link")
+
+
 @runtime_checkable
 class PasswordReplacer(Protocol):
     """A :class:`~tivu.security.UserProvider` that can reset a password in one safe step."""
@@ -74,6 +80,19 @@ class PasswordReplacer(Protocol):
 
         The check and the write must be one step, such as one ``UPDATE`` whose
         ``WHERE`` holds the old password hash. Return False if nothing changed.
+        """
+        ...
+
+
+@runtime_checkable
+class EmailVerifier(Protocol):
+    """A :class:`~tivu.security.UserProvider` that can record a verified email address."""
+
+    async def mark_email_verified(self, user_id: str, *, email: str) -> bool:
+        """Record it only if ``email`` is still the address of the user.
+
+        The check and the write must be one step, such as one ``UPDATE``. Return
+        False if nothing changed.
         """
         ...
 
@@ -170,49 +189,67 @@ class AuthService:
     def create_email_verification_url(
         self,
         user_id: str,
+        email: str,
         *,
         base_path: str = "/api/auth/verify-email",
     ) -> str:
-        """Create a temporary signed URL for verifying ``user_id``'s email address."""
+        """Create a temporary signed URL that verifies ``email`` for ``user_id``.
+
+        The address is encrypted in it, because URLs end up in logs.
+        """
         return self._url_signer.temporary_signed_url(
             base_path,
             expires_in=self._config.verification_ttl,
             params={
                 _USER_ID_PARAM: user_id,
                 _PURPOSE_PARAM: _PURPOSE_EMAIL_VERIFICATION,
+                _EMAIL_PARAM: self._encrypter.encrypt_json(
+                    {"typ": _TOKEN_TYPE_EMAIL, "email": email}
+                ),
             },
         )
 
-    def verify_email_url(self, url: str) -> str:
-        """Verify a signed email verification URL and return its ``user_id``."""
+    async def verify_email(self, url: str) -> str:
+        """Record the email address of a verification URL and return the ``user_id``.
+
+        Raise HTTP 400 for a URL that is not valid, and when the user has another
+        address by now. A URL works again until it expires, for the same address,
+        so a mail scanner that opens it does not use it up. The provider must be an
+        :class:`EmailVerifier`.
+        """
+        provider = self._user_provider
+        if not isinstance(provider, EmailVerifier):
+            raise TivuError("verify_email needs a UserProvider with mark_email_verified()")
+        user_id, email = self._read_verification_url(url)
+        if not await provider.mark_email_verified(user_id, email=email):
+            raise _invalid_verification_link()
+        return user_id
+
+    def _read_verification_url(self, url: str) -> tuple[str, str]:
         try:
             self._url_signer.assert_valid_signature(url)
         except InvalidSignatureError as exc:
-            raise HttpError(
-                400,
-                "Bad Request",
-                detail="Invalid or expired verification link",
-            ) from exc
+            raise _invalid_verification_link() from exc
 
-        parsed = urlsplit(url)
-        pairs = parse_qsl(parsed.query, keep_blank_values=True)
-        purposes = [value for key, value in pairs if key == _PURPOSE_PARAM]
-        expires = [value for key, value in pairs if key == _EXPIRES_PARAM]
-        user_ids = [value for key, value in pairs if key == _USER_ID_PARAM]
-        if (
-            len(purposes) != 1
-            or purposes[0] != _PURPOSE_EMAIL_VERIFICATION
-            or len(expires) != 1
-            or not expires[0]
-            or len(user_ids) != 1
-            or not user_ids[0]
-        ):
-            raise HttpError(
-                400,
-                "Bad Request",
-                detail="Invalid or expired verification link",
-            )
-        return user_ids[0]
+        pairs = parse_qsl(urlsplit(url).query, keep_blank_values=True)
+
+        def only(name: str) -> str:
+            values = [value for key, value in pairs if key == name]
+            if len(values) != 1 or not values[0]:
+                raise _invalid_verification_link()
+            return values[0]
+
+        only(_EXPIRES_PARAM)
+        if only(_PURPOSE_PARAM) != _PURPOSE_EMAIL_VERIFICATION:
+            raise _invalid_verification_link()
+        try:
+            payload = self._encrypter.decrypt_json(only(_EMAIL_PARAM))
+        except InvalidPayloadError as exc:
+            raise _invalid_verification_link() from exc
+        email = payload.get("email") if isinstance(payload, dict) else None
+        if not isinstance(email, str) or payload.get("typ") != _TOKEN_TYPE_EMAIL:
+            raise _invalid_verification_link()
+        return only(_USER_ID_PARAM), email
 
     async def create_password_reset_token(self, user_id: str) -> str | None:
         """Create a reset token that works until the password of ``user_id`` changes.
