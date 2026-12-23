@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -287,6 +288,8 @@ def smoke(dist: Path, work: Path) -> None:
 
 
 def main() -> int:
+    # Stopped as by a CI job: still stop the server and remove the folder.
+    signal.signal(signal.SIGTERM, lambda number, _: sys.exit(128 + number))
     with tempfile.TemporaryDirectory(prefix="smoke-wheels-") as temp:
         work = Path(temp).resolve()
         # A copy: a release publishes all of its folder, so build nothing into that.
