@@ -3,7 +3,7 @@ name = "tivu-auth"
 version = "0.0.1"
 description = "Session, bearer token, email verification, and password reset authentication for tivu"
 requires-python = ">=3.12"
-dependencies = ["tivu[web]>=0.0.3"]
+dependencies = ["tivu[db,web]>=0.0.3"]
 
 [project.entry-points."tivu.modules"]
 auth = "tivu_auth:AuthModule"
@@ -17,7 +17,18 @@ build-backend = "hatchling.build"
 dev-mode-dirs = [".."]
 
 [tool.hatch.build.targets.wheel]
-only-include = ["__init__.py", "middleware.py", "module.py", "service.py", "py.typed"]
+only-include = [
+    "__init__.py",
+    "accounts.py",
+    "limits.py",
+    "middleware.py",
+    "migrations.py",
+    "module.py",
+    "service.py",
+    "tokens.py",
+    "websocket.py",
+    "py.typed",
+]
 
 [tool.hatch.build.targets.wheel.sources]
 "" = "tivu_auth"

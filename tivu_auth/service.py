@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import parse_qsl, urlsplit
 
 from tivu.core import Clock, SystemClock, TivuError
+from tivu.db import Database
 from tivu.security import (
     Encrypter,
     Identity,
@@ -20,7 +21,8 @@ from tivu.security import (
 from tivu.sessions import Session
 from tivu.support import HttpError
 
-_TOKEN_TYPE_API = "api"
+from tivu_auth.tokens import ApiToken, TokenStore
+
 _TOKEN_TYPE_RESET = "reset"
 _USER_ID_PARAM = "user_id"
 _STAMP_CLAIM = "stamp"
@@ -29,6 +31,10 @@ _PURPOSE_EMAIL_VERIFICATION = "email-verification"
 _EXPIRES_PARAM = "expires"
 _EMAIL_PARAM = "email"
 _TOKEN_TYPE_EMAIL = "email"
+
+
+type Limit = tuple[int, timedelta]
+"""So many requests in so much time."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +46,17 @@ class AuthConfig:
     token_ttl: timedelta = timedelta(hours=24)
     verification_ttl: timedelta = timedelta(hours=24)
     password_reset_ttl: timedelta = timedelta(hours=1)
+    login_limit: Limit = (10, timedelta(minutes=15))
+    """Login attempts of one client address for one account."""
+    account_limit: Limit = (100, timedelta(hours=1))
+    """Login attempts for one account, from all addresses."""
+    address_limit: Limit = (100, timedelta(minutes=15))
+    """Requests of one client address, counted for login and for each account route."""
+    mail_limit: Limit = (3, timedelta(hours=1))
+    """Mails of one kind to one address; one client can ask for one less than that."""
+    password_min_length: int = 8
+    """For passwords set through the account routes."""
+    password_max_length: int = 128
 
 
 def auth_stamp(identity: Identity) -> str | None:
@@ -97,10 +114,22 @@ class EmailVerifier(Protocol):
         ...
 
 
+@runtime_checkable
+class SessionEnder(Protocol):
+    """A :class:`~tivu.security.UserProvider` that can end all logins of a user."""
+
+    async def log_out_everywhere(self, user_id: str) -> bool:
+        """Change the ``auth_stamp`` of ``user_id``, not the password.
+
+        Return False if there is no user with this id.
+        """
+        ...
+
+
 class AuthService:
     """Handles credential authentication, sessions, API tokens, verification, and resets."""
 
-    __slots__ = ("_clock", "_config", "_encrypter", "_url_signer", "_user_provider")
+    __slots__ = ("_clock", "_config", "_encrypter", "_tokens", "_url_signer", "_user_provider")
 
     def __init__(
         self,
@@ -109,7 +138,9 @@ class AuthService:
         url_signer: UrlSigner,
         clock: Clock | None = None,
         config: AuthConfig | None = None,
+        database: Database | None = None,
     ) -> None:
+        self._tokens = None if database is None else TokenStore(database)
         self._user_provider = user_provider
         self._encrypter = encrypter
         self._url_signer = url_signer
@@ -160,31 +191,80 @@ class AuthService:
         """Invalidate the current session and clear all stored session data."""
         session.invalidate()
 
-    def issue_api_token(
+    async def logout_everywhere(self, user_id: str) -> bool:
+        """End all sessions, API tokens and reset tokens of ``user_id``.
+
+        The password stays. Return False if there is no such user. The provider must
+        be a :class:`SessionEnder`. To keep the session of the current request,
+        call :meth:`sign_in` afterwards with the identity read again.
+        """
+        provider = self._user_provider
+        if not isinstance(provider, SessionEnder):
+            raise TivuError("logout_everywhere needs a UserProvider with log_out_everywhere()")
+        if not await provider.log_out_everywhere(user_id):
+            return False
+        # Dead already, by the new stamp: removed so that the table does not keep them.
+        if self._tokens is not None:
+            await self._tokens.delete(user_id)
+        return True
+
+    def _token_store(self) -> TokenStore:
+        if self._tokens is None:
+            raise TivuError("API tokens need a database: compose DatabaseModule")
+        return self._tokens
+
+    async def issue_api_token(
         self,
         identity: Identity,
         *,
+        name: str = "",
         ttl: timedelta | None = None,
     ) -> str:
-        """Issue an encrypted bearer token bound to ``identity`` and its stamp."""
-        effective_ttl = ttl if ttl is not None else self._config.token_ttl
-        exp = int((self._clock.now() + effective_ttl).timestamp())
-        claims: dict[str, object] = {"sub": identity.id, "exp": exp, "typ": _TOKEN_TYPE_API}
-        stamp = auth_stamp(identity)
-        if stamp is not None:
-            claims[_STAMP_CLAIM] = stamp
-        return self._encrypter.encrypt_json(claims)
+        """Record and return a new bearer token of ``identity``, bound to its stamp.
+
+        Only a hash of it is stored, so it cannot be read again. ``name`` tells the
+        tokens of a user apart in :meth:`list_api_tokens`.
+        """
+        return await self._token_store().add(
+            identity.id,
+            name=name,
+            stamp=auth_stamp(identity),
+            now=self._clock.now(),
+            ttl=ttl if ttl is not None else self._config.token_ttl,
+        )
 
     async def verify_api_token(self, token: str) -> Identity | None:
-        """Verify an encrypted API bearer token and resolve its :class:`Identity`."""
-        decoded = self._decode_typed_token(token, expected_type=_TOKEN_TYPE_API)
-        if decoded is None:
+        """Return the :class:`Identity` of a bearer token that works now, else None."""
+        if self._tokens is None:
             return None
-        sub, stamp = decoded
-        identity = await self._user_provider.find_by_id(sub)
+        now = self._clock.now()
+        found = await self._tokens.find(token, now=now)
+        if found is None:
+            return None
+        user_id, record = found
+        identity = await self._user_provider.find_by_id(user_id)
         if identity is None or not identity.is_authenticated:
             return None
-        return identity if stamp_is_current(identity, stamp) else None
+        if not stamp_is_current(identity, record.stamp):
+            return None
+        await self._tokens.touch(record, now=now)
+        return identity
+
+    async def list_api_tokens(self, user_id: str) -> list[ApiToken]:
+        """Return the tokens of ``user_id`` that work now, the oldest first."""
+        tokens = await self._token_store().of_user(user_id, now=self._clock.now())
+        identity = await self._user_provider.find_by_id(user_id)
+        if identity is None:
+            return []
+        return [token for token in tokens if stamp_is_current(identity, token.stamp)]
+
+    async def revoke_api_token(self, user_id: str, token_id: str) -> bool:
+        """End one token, by :attr:`ApiToken.id`. False if ``user_id`` has no such token."""
+        return await self._token_store().delete(user_id, token_id) > 0
+
+    async def revoke_api_tokens(self, user_id: str) -> int:
+        """End all tokens of ``user_id`` and return how many there were."""
+        return await self._token_store().delete(user_id)
 
     def create_email_verification_url(
         self,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
 from collections.abc import Iterable, Mapping
 from hmac import compare_digest
@@ -51,6 +52,7 @@ def _row_to_user(row: Mapping[str, Any]) -> User:
         is_active=bool(row["is_active"]),
         email_verified_at=row["email_verified_at"],
         created_at=row["created_at"],
+        auth_nonce=str(row["auth_nonce"]),
     )
 
 
@@ -128,6 +130,24 @@ class DatabaseUserProvider:
             created_at=created_at,
         )
 
+    async def find_account(self, email: str) -> tuple[str, str] | None:
+        """Return the id and the stored address of the active user with ``email``."""
+        user = await self.find_by_email(email)
+        if user is None or not user.is_active:
+            return None
+        return user.id, user.email
+
+    async def register(self, *, email: str, name: str, password: str) -> str | None:
+        """Create a user whose address is verified, or return None if it is taken."""
+        try:
+            user = await self.create_user(email=email, name=name, password=password)
+        except HttpError as exc:
+            if exc.status_code == 409:
+                return None
+            raise
+        await self.mark_email_verified(user.id)
+        return user.id
+
     async def find_by_id(self, user_id: str) -> UserIdentity | None:
         """Resolve an active :class:`UserIdentity` by user identifier."""
         user = await self.get_user(user_id)
@@ -143,6 +163,8 @@ class DatabaseUserProvider:
     async def find_by_email(self, email: str) -> User | None:
         """Return the :class:`User` matching ``email`` (case-insensitive), or None."""
         normalized_email = _normalize_email(email)
+        if "\x00" in normalized_email:  # no address has one, and PostgreSQL refuses the query
+            return None
         row = await self._users().where("email", normalized_email).first()
         return _row_to_user(row) if row is not None else None
 
@@ -208,11 +230,11 @@ class DatabaseUserProvider:
     async def mark_email_verified(self, user_id: str, *, email: str | None = None) -> bool:
         """Record ``email_verified_at`` for ``user_id`` using the configured clock.
 
-        With ``email``, only if that is still the address of the user.
+        With ``email``, only if that is still the address of the user, who is active.
         """
         query = self._users().where("id", user_id)
         if email is not None:
-            query = query.where("email", _normalize_email(email))
+            query = query.where("email", _normalize_email(email)).where("is_active", True)
         return await query.update({"email_verified_at": self._clock.now()}) > 0
 
     async def update_password(self, user_id: str, new_password: str) -> bool:
@@ -237,10 +259,16 @@ class DatabaseUserProvider:
             await self._users()
             .where("id", user_id)
             .where("password_hash", user.password_hash)
+            .where("auth_nonce", user.auth_nonce)
             .where("is_active", True)
             .update({"password_hash": password_hash})
         )
         return updated > 0
+
+    async def log_out_everywhere(self, user_id: str) -> bool:
+        """End all sessions, API tokens and reset tokens of ``user_id``, not the password."""
+        nonce = secrets.token_hex(16)
+        return await self._users().where("id", user_id).update({"auth_nonce": nonce}) > 0
 
     async def delete_user(self, user_id: str) -> bool:
         """Delete ``user_id`` from ``tivu_users`` and return whether a row was removed."""

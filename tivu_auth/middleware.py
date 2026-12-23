@@ -18,7 +18,7 @@ from tivu.sessions import Session
 from tivu_auth.service import AuthConfig, AuthService, stamp_is_current
 
 
-def _extract_bearer_token(headers: Headers) -> str | None:
+def extract_bearer_token(headers: Headers) -> str | None:
     raw = headers.get("authorization")
     if not raw:
         return None
@@ -86,7 +86,7 @@ class AuthMiddleware:
         identity: Identity | None = None
         auth_kind: str | None = None
 
-        bearer_token = _extract_bearer_token(Headers(scope=scope))
+        bearer_token = extract_bearer_token(Headers(scope=scope))
         if bearer_token is not None:
             if auth_service is not None:
                 candidate = await auth_service.verify_api_token(bearer_token)
