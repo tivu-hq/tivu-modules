@@ -955,14 +955,15 @@ wheels = [
 
 [[package]]
 name = "tivu"
-version = "0.0.2"
+version = "0.0.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "fastapi" },
+    { name = "starlette" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/01/f7/32c5fc38e8333604b82d31c7f000a793ed3b439ff46b4c638dd3b1d5ece8/tivu-0.0.2.tar.gz", hash = "sha256:a449759c511bdf4f7db64fdd847d293b5072c27ed11a9cb6aec023906945920a", size = 507220, upload-time = "2026-12-23T10:12:38.757Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/af/47fd062a2d3add358d7fc1ea0980f0b33c4a72ee9e4ea251443fa9049fbd/tivu-0.0.3.tar.gz", hash = "sha256:709716911a37c604f8791cf714f799fddd40a2a92913f98cd1d87a98df5fc5bb", size = 540149, upload-time = "2026-12-23T12:04:44.901Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/94/ad7630fe282bb345b7546f4713723d0923ba2458202eb7b6838b7671466f/tivu-0.0.2-py3-none-any.whl", hash = "sha256:76be5ccd4a2726f16edb018b81b40bc3757f8650444ffa35f9d44b0201fff8fe", size = 284365, upload-time = "2026-12-23T10:12:36.687Z" },
+    { url = "https://files.pythonhosted.org/packages/84/2e/5b0ddd428fb88732d33de1f3bbb9d76d43100ae926cb9a754a98e764667b/tivu-0.0.3-py3-none-any.whl", hash = "sha256:015c887f42cbd30e5fc05de72e424da0d43909a3a05bbf9159283ff6a54fcb74", size = 305564, upload-time = "2026-12-23T12:04:43.386Z" },
 ]
 
 [package.optional-dependencies]
@@ -975,7 +976,6 @@ testing = [
     { name = "faker" },
     { name = "httpx2" },
     { name = "polyfactory" },
-    { name = "starlette" },
 ]
 web = [
     { name = "cryptography" },
@@ -995,7 +995,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tivu", extras = ["web"], specifier = ">=0.0.2" }]
+requires-dist = [{ name = "tivu", extras = ["web"], specifier = ">=0.0.3" }]
 
 [[package]]
 name = "tivu-modules-workspace"
@@ -1020,7 +1020,7 @@ dev = [
     { name = "pytest", specifier = ">=8.0" },
     { name = "pytest-asyncio", specifier = ">=0.24" },
     { name = "ruff", specifier = ">=0.8" },
-    { name = "tivu", extras = ["testing"], specifier = ">=0.0.2" },
+    { name = "tivu", extras = ["testing"], specifier = ">=0.0.3" },
     { name = "tivu-auth", editable = "tivu_auth" },
     { name = "tivu-users", editable = "tivu_users" },
     { name = "ty", specifier = ">=0.0.29" },
@@ -1035,7 +1035,7 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tivu", extras = ["db", "web"], specifier = ">=0.0.2" }]
+requires-dist = [{ name = "tivu", extras = ["db", "web"], specifier = ">=0.0.3" }]
 
 [[package]]
 name = "truststore"

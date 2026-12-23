@@ -3,7 +3,7 @@ name = "tivu-users"
 version = "0.0.1"
 description = "Database-backed user management and UserProvider for tivu"
 requires-python = ">=3.12"
-dependencies = ["tivu[db,web]>=0.0.2"]
+dependencies = ["tivu[db,web]>=0.0.3"]
 
 [project.entry-points."tivu.modules"]
 users = "tivu_users:UsersModule"
