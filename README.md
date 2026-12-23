@@ -115,7 +115,8 @@ A sign-up link works for 24 hours (`verification_ttl`); if the user is deleted i
 the link can make the account again.
 
 **With a queue** (`JobsModule`), the request queues a job and a worker sends the mail: run one,
-with a queue that processes share. A queued job holds the address, never a token. Without a
+with a queue that processes share. Without a worker no mail is sent, also with the in-memory
+queue. A queued job holds the address, never a token. Without a
 queue the web process sends after the answer, and a mail that fails is logged and lost: the
 user asks again.
 
@@ -234,7 +235,8 @@ the next one is made for that user.
 
 **Upgrade:** every API token issued before this version is refused; issue new ones.
 `issue_api_token` is now async: add `await`. Run `python main.py migrate`: until then,
-requests with a bearer token fail. `tivu-auth` now installs `tivu[db]`.
+requests with a bearer token fail. `tivu-auth` now installs `tivu[db]`. An app without a
+database has no API tokens any more.
 
 ### Log out everywhere
 
