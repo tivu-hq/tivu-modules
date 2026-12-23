@@ -33,6 +33,10 @@ _EMAIL_PARAM = "email"
 _TOKEN_TYPE_EMAIL = "email"
 
 
+type Limit = tuple[int, timedelta]
+"""So many requests in so much time."""
+
+
 @dataclass(frozen=True, slots=True)
 class AuthConfig:
     """Configuration for :class:`AuthService` and :class:`AuthMiddleware`."""
@@ -42,6 +46,17 @@ class AuthConfig:
     token_ttl: timedelta = timedelta(hours=24)
     verification_ttl: timedelta = timedelta(hours=24)
     password_reset_ttl: timedelta = timedelta(hours=1)
+    login_limit: Limit = (10, timedelta(minutes=15))
+    """Login attempts of one client address for one account."""
+    account_limit: Limit = (100, timedelta(hours=1))
+    """Login attempts for one account, from all addresses."""
+    address_limit: Limit = (100, timedelta(minutes=15))
+    """Requests of one client address, counted for login and for each account route."""
+    mail_limit: Limit = (3, timedelta(hours=1))
+    """Mails that the account routes send to one address."""
+    password_min_length: int = 8
+    """For passwords set through the account routes."""
+    password_max_length: int = 128
 
 
 def auth_stamp(identity: Identity) -> str | None:

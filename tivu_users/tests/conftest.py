@@ -55,6 +55,7 @@ def make_app(tmp_path: Path, clock: FrozenClock) -> MakeApp:
         auth: AuthModule | None = None,
         modules: Sequence[Module] = (),
         api_routes: Any = None,
+        middleware: Any = None,
     ) -> AsyncGenerator[AsyncTestApp]:
         composition = compose(
             DatabaseModule(config=DatabaseConfig(url=url)),
@@ -70,7 +71,11 @@ def make_app(tmp_path: Path, clock: FrozenClock) -> MakeApp:
         )
         async with AsyncTestApp(
             composition,
-            options=AppOptions(env=Env({"APP_KEY": KeyRing.generate()}), api_routes=api_routes),
+            options=AppOptions(
+                env=Env({"APP_KEY": KeyRing.generate()}),
+                api_routes=api_routes,
+                configure_middleware=middleware,
+            ),
             overrides={
                 Clock: clock,
                 PasswordHasher: Argon2Hasher(time_cost=1, memory_cost=8192, parallelism=1),

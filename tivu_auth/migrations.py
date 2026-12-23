@@ -24,6 +24,4 @@ async def _create_api_tokens_table(schema: SchemaBuilder) -> None:
 
 def auth_migrations() -> tuple[Migration, ...]:
     """Return the forward-only schema migrations owned by ``tivu_auth``."""
-    return (
-        Migration(id="0001_create_api_tokens", owner="tivu_auth", up=_create_api_tokens_table),
-    )
+    return (Migration(id="0001_create_api_tokens", owner="tivu_auth", up=_create_api_tokens_table),)

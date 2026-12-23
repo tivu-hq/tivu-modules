@@ -19,6 +19,8 @@ dev-mode-dirs = [".."]
 [tool.hatch.build.targets.wheel]
 only-include = [
     "__init__.py",
+    "accounts.py",
+    "limits.py",
     "middleware.py",
     "migrations.py",
     "module.py",

@@ -6,19 +6,19 @@ from datetime import timedelta
 from hashlib import sha256
 
 import pytest
-from tivu_users.tests.conftest import EMAIL, PASSWORD, MakeApp
 from tivu.core import FrozenClock
 from tivu.db import Database
-from tivu.security import Encrypter
+from tivu.security import Encrypter, Identity
 from tivu.testing import AsyncTestApp
 
 from tivu_auth import AuthService
 from tivu_users import DatabaseUserProvider
+from tivu_users.tests.conftest import EMAIL, PASSWORD, MakeApp
 
 _TABLE = "tivu_auth_api_tokens"
 
 
-async def _ada(app: AsyncTestApp):  # noqa: ANN202
+async def _ada(app: AsyncTestApp) -> tuple[AuthService, Identity]:
     identity = await app.container.get(DatabaseUserProvider).find_by_credentials(
         {"email": EMAIL, "password": PASSWORD}
     )
@@ -123,12 +123,12 @@ async def test_a_token_of_an_earlier_version_is_refused(
     make_app: MakeApp, clock: FrozenClock
 ) -> None:
     async with make_app() as app:
-        auth, ada = await _ada(app)
+        _auth, ada = await _ada(app)
         claims = {
             "sub": ada.id,
             "exp": int(clock.now().timestamp()) + 60,
             "typ": "api",
-            "stamp": ada.auth_stamp,
+            "stamp": getattr(ada, "auth_stamp", None),
         }
         old = app.container.get(Encrypter).encrypt_json(claims)
         assert await _status(app, old) == 401

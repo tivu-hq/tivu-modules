@@ -130,6 +130,24 @@ class DatabaseUserProvider:
             created_at=created_at,
         )
 
+    async def find_account(self, email: str) -> tuple[str, str] | None:
+        """Return the id and the stored address of the active user with ``email``."""
+        user = await self.find_by_email(email)
+        if user is None or not user.is_active:
+            return None
+        return user.id, user.email
+
+    async def register(self, *, email: str, name: str, password: str) -> str | None:
+        """Create a user whose address is verified, or return None if it is taken."""
+        try:
+            user = await self.create_user(email=email, name=name, password=password)
+        except HttpError as exc:
+            if exc.status_code == 409:
+                return None
+            raise
+        await self.mark_email_verified(user.id)
+        return user.id
+
     async def find_by_id(self, user_id: str) -> UserIdentity | None:
         """Resolve an active :class:`UserIdentity` by user identifier."""
         user = await self.get_user(user_id)
@@ -210,11 +228,11 @@ class DatabaseUserProvider:
     async def mark_email_verified(self, user_id: str, *, email: str | None = None) -> bool:
         """Record ``email_verified_at`` for ``user_id`` using the configured clock.
 
-        With ``email``, only if that is still the address of the user.
+        With ``email``, only if that is still the address of the user, who is active.
         """
         query = self._users().where("id", user_id)
         if email is not None:
-            query = query.where("email", _normalize_email(email))
+            query = query.where("email", _normalize_email(email)).where("is_active", True)
         return await query.update({"email_verified_at": self._clock.now()}) > 0
 
     async def update_password(self, user_id: str, new_password: str) -> bool:
