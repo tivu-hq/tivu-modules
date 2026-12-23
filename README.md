@@ -36,6 +36,10 @@ app = create_app(
 )
 ```
 
+The routes under `/api/users` need the ability `users.manage`, which your app defines, else they
+answer 403 to everyone: `gate.define("users.manage", lambda identity: "users.manage" in
+identity.permissions)` on the `tivu.security.Gate` of the container.
+
 ## Account routes
 
 `AuthModule` always has `/api/auth/login`, `logout`, `token` and `me`. Sign-up, password reset
@@ -352,4 +356,9 @@ uv run ty check
 uv run pytest
 uv build --package tivu-users
 uv build --package tivu-auth
+python3 scripts/smoke_wheels.py
 ```
+
+The last command installs the built packages into a new environment outside the repository, with
+tivu from PyPI, and uses them in an app: CI runs it, and a release runs it on the files that it
+publishes.
