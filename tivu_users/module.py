@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version
 from typing import Annotated, Any
 
 from fastapi import Depends, Response
@@ -20,7 +21,7 @@ class UsersModule(Module):
 
     meta = ModuleMeta(
         name="tivu_users",
-        version="0.0.1",
+        version=version("tivu-users"),
         depends_on=("tivu_db", "tivu_security"),
     )
 

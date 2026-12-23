@@ -12,6 +12,10 @@ auth = "tivu_auth:AuthModule"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+# An editable install cannot rename the folder, so it adds the one above to the path.
+[tool.hatch.build]
+dev-mode-dirs = [".."]
+
 [tool.hatch.build.targets.wheel]
 only-include = ["__init__.py", "middleware.py", "module.py", "service.py", "py.typed"]
 

@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
 from hmac import compare_digest
 from typing import Any
 
+import sqlalchemy as sa
 from sqlalchemy.exc import IntegrityError
 from tivu.core import Clock, SystemClock
-from tivu.db import Database
+from tivu.db import Database, Query
 from tivu.security import PasswordHasher
 from tivu.support import HttpError
 
@@ -40,17 +40,6 @@ def _decode_str_set(raw: Any) -> frozenset[str]:
     return frozenset()
 
 
-def _parse_datetime(value: Any) -> datetime | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-    if isinstance(value, str):
-        parsed = datetime.fromisoformat(value)
-        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-    raise TypeError(f"Expected datetime or ISO string, got {type(value).__name__}")
-
-
 def _row_to_user(row: Mapping[str, Any]) -> User:
     return User(
         id=str(row["id"]),
@@ -60,8 +49,8 @@ def _row_to_user(row: Mapping[str, Any]) -> User:
         roles=_decode_str_set(row.get("roles_json")),
         permissions=_decode_str_set(row.get("permissions_json")),
         is_active=bool(row["is_active"]),
-        email_verified_at=_parse_datetime(row.get("email_verified_at")),
-        created_at=_parse_datetime(row.get("created_at")),
+        email_verified_at=row["email_verified_at"],
+        created_at=row["created_at"],
     )
 
 
@@ -80,6 +69,12 @@ class DatabaseUserProvider:
         self._hasher = hasher
         self._clock: Clock = clock if clock is not None else SystemClock()
         self._dummy_hash: str | None = None
+
+    def _users(self) -> Query:
+        moment = sa.DateTime(timezone=True)
+        return self._db.table(USERS_TABLE).with_types(
+            {"email_verified_at": moment, "created_at": moment}
+        )
 
     async def create_user(
         self,
@@ -117,7 +112,7 @@ class DatabaseUserProvider:
             "created_at": created_at,
         }
         try:
-            await self._db.table(USERS_TABLE).insert(payload)
+            await self._users().insert(payload)
         except IntegrityError as exc:
             raise HttpError(409, "Conflict", detail="Email already registered") from exc
 
@@ -142,13 +137,13 @@ class DatabaseUserProvider:
 
     async def get_user(self, user_id: str) -> User | None:
         """Return the full :class:`User` record for ``user_id``, or None."""
-        row = await self._db.table(USERS_TABLE).where("id", user_id).first()
+        row = await self._users().where("id", user_id).first()
         return _row_to_user(row) if row is not None else None
 
     async def find_by_email(self, email: str) -> User | None:
         """Return the :class:`User` matching ``email`` (case-insensitive), or None."""
         normalized_email = _normalize_email(email)
-        row = await self._db.table(USERS_TABLE).where("email", normalized_email).first()
+        row = await self._users().where("email", normalized_email).first()
         return _row_to_user(row) if row is not None else None
 
     async def _get_dummy_hash(self) -> str:
@@ -180,12 +175,7 @@ class DatabaseUserProvider:
 
     async def list_users(self) -> list[User]:
         """Return all persisted users ordered by creation timestamp and id."""
-        rows = (
-            await self._db.table(USERS_TABLE)
-            .order_by("created_at", "asc")
-            .order_by("id", "asc")
-            .get()
-        )
+        rows = await self._users().order_by("created_at", "asc").order_by("id", "asc").get()
         return [_row_to_user(row) for row in rows]
 
     async def update_user(
@@ -209,29 +199,26 @@ class DatabaseUserProvider:
             changes["is_active"] = is_active
 
         if changes:
-            updated = await self._db.table(USERS_TABLE).where("id", user_id).update(changes)
+            updated = await self._users().where("id", user_id).update(changes)
             if updated == 0:
                 return None
 
         return await self.get_user(user_id)
 
-    async def mark_email_verified(self, user_id: str) -> bool:
-        """Record ``email_verified_at`` for ``user_id`` using the configured clock."""
-        updated = (
-            await self._db.table(USERS_TABLE)
-            .where("id", user_id)
-            .update({"email_verified_at": self._clock.now()})
-        )
-        return updated > 0
+    async def mark_email_verified(self, user_id: str, *, email: str | None = None) -> bool:
+        """Record ``email_verified_at`` for ``user_id`` using the configured clock.
+
+        With ``email``, only if that is still the address of the user.
+        """
+        query = self._users().where("id", user_id)
+        if email is not None:
+            query = query.where("email", _normalize_email(email))
+        return await query.update({"email_verified_at": self._clock.now()}) > 0
 
     async def update_password(self, user_id: str, new_password: str) -> bool:
         """Hash ``new_password`` and persist it for ``user_id``."""
         password_hash = await self._hasher.hash(new_password)
-        updated = (
-            await self._db.table(USERS_TABLE)
-            .where("id", user_id)
-            .update({"password_hash": password_hash})
-        )
+        updated = await self._users().where("id", user_id).update({"password_hash": password_hash})
         return updated > 0
 
     async def replace_password(self, user_id: str, new_password: str, *, auth_stamp: str) -> bool:
@@ -247,7 +234,7 @@ class DatabaseUserProvider:
             return False
         password_hash = await self._hasher.hash(new_password)
         updated = (
-            await self._db.table(USERS_TABLE)
+            await self._users()
             .where("id", user_id)
             .where("password_hash", user.password_hash)
             .where("is_active", True)
@@ -257,5 +244,5 @@ class DatabaseUserProvider:
 
     async def delete_user(self, user_id: str) -> bool:
         """Delete ``user_id`` from ``tivu_users`` and return whether a row was removed."""
-        deleted = await self._db.table(USERS_TABLE).where("id", user_id).delete()
+        deleted = await self._users().where("id", user_id).delete()
         return deleted > 0

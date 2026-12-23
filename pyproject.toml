@@ -29,6 +29,7 @@ dev = [
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
+filterwarnings = ["error:.*adapter is deprecated:DeprecationWarning"]
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["."]
 testpaths = ["tivu_auth/tests", "tivu_users/tests"]

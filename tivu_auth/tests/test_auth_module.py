@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import inspect
+import runpy
+import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
+from fastapi import Request
 from tivu.core import (
     Clock,
     Env,
@@ -237,23 +244,114 @@ def test_bearer_token_issue_verify_and_expiry_with_frozen_clock() -> None:
         assert r_expired.status_code == 401
 
 
+def test_the_module_has_the_version_of_its_package(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Run the module file again with another installed version: a number written in
+    # the code would pass a comparison with today's pyproject.toml.
+    monkeypatch.setattr(importlib.metadata, "version", {"tivu-auth": "9.8.7"}.__getitem__)
+    module = runpy.run_path(inspect.getfile(AuthModule))
+    assert module["AuthModule"].meta.version == "9.8.7"
+
+
+class _VerifyingProvider(_StampedProvider):
+    """A provider whose users can change their email."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.email = "ada@example.com"
+        self.verified: list[str] = []
+
+    async def mark_email_verified(self, user_id: str, *, email: str) -> bool:
+        if user_id != "user-ada" or email != self.email:
+            return False
+        self.verified.append(email)
+        return True
+
+
+async def test_a_verification_link_counts_for_its_email_address_only() -> None:
+    provider = _VerifyingProvider()
+    test_app, _clock, _store = _make_test_app(provider=provider)
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        url = auth.create_email_verification_url("user-ada", "ada@example.com")
+        assert "ada%40" not in url and "ada@" not in url  # links end up in logs
+        assert await auth.verify_email(url) == "user-ada"
+
+        provider.email = "new@example.com"
+        with pytest.raises(HttpError) as changed:
+            await auth.verify_email(url)
+        assert changed.value.status_code == 400
+        assert provider.verified == ["ada@example.com"]
+
+
+async def test_the_readme_route_verifies_the_link_it_mails() -> None:
+    readme = (Path(__file__).parents[2] / "README.md").read_text(encoding="utf-8")
+    section = readme.split("### Verify an email address")[1]
+    route = section.split("```python\n")[1].split("```")[0].split("# in the route")[1]
+    body = textwrap.indent("# " + route.strip() + "\nreturn user_id", "    ")
+    namespace: dict[str, Any] = {}
+    exec(f"async def route(request, auth):\n{body}", namespace)
+
+    test_app, _clock, _store = _make_test_app(provider=_VerifyingProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        path = auth.create_email_verification_url("user-ada", "ada@example.com")
+        # What the app gets when the reader opens the mailed link
+        request = Request(
+            {
+                "type": "http",
+                "scheme": "https",
+                "server": ("example.com", 443),
+                "path": "/api/auth/verify-email",
+                "query_string": urlsplit(path).query.encode(),
+                "headers": [],
+            }
+        )
+        assert await namespace["route"](request, auth) == "user-ada"
+
+
+async def test_a_verification_link_does_not_take_the_email_of_another_token() -> None:
+    test_app, _clock, _store = _make_test_app(provider=_VerifyingProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        signer = test_app.container.get(UrlSigner)
+        encrypter = test_app.container.get(Encrypter)
+        for value in ("ada@example.com", encrypter.encrypt_json({"sub": "user-ada"})):
+            url = signer.temporary_signed_url(
+                "/api/auth/verify-email",
+                expires_in=timedelta(hours=1),
+                params={"user_id": "user-ada", "purpose": "email-verification", "email": value},
+            )
+            with pytest.raises(HttpError) as refused:
+                await auth.verify_email(url)
+            assert refused.value.status_code == 400
+
+
+async def test_verify_email_needs_a_provider_that_can_mark_it() -> None:
+    test_app, _clock, _store = _make_test_app(provider=_StampedProvider())
+    with test_app:
+        auth = test_app.container.get(AuthService)
+        url = auth.create_email_verification_url("user-ada", "ada@example.com")
+        with pytest.raises(TivuError, match="mark_email_verified"):
+            await auth.verify_email(url)
+
+
 async def test_email_verification_url_and_password_reset_token() -> None:
     config = AuthConfig(
         verification_ttl=timedelta(hours=2),
         password_reset_ttl=timedelta(minutes=15),
     )
-    test_app, clock, _store = _make_test_app(auth_config=config, provider=_StampedProvider())
+    test_app, clock, _store = _make_test_app(auth_config=config, provider=_VerifyingProvider())
     with test_app:
         auth = test_app.container.get(AuthService)
 
         # Email verification URL: valid before expiry, rejected when tampered or expired.
-        verify_url = auth.create_email_verification_url("user-ada")
+        verify_url = auth.create_email_verification_url("user-ada", "ada@example.com")
         assert "/api/auth/verify-email" in verify_url
-        assert auth.verify_email_url(verify_url) == "user-ada"
+        assert await auth.verify_email(verify_url) == "user-ada"
 
         tampered_url = verify_url.replace("user-ada", "user-eve")
         with pytest.raises(HttpError) as exc_tampered:
-            auth.verify_email_url(tampered_url)
+            await auth.verify_email(tampered_url)
         assert exc_tampered.value.status_code == 400
 
         # Password reset token: valid before expiry, rejected as API token.
@@ -275,12 +373,12 @@ async def test_email_verification_url_and_password_reset_token() -> None:
         with pytest.raises(HttpError) as exc_reset_exp:
             await auth.verify_password_reset_token(reset_token)
         assert exc_reset_exp.value.status_code == 400
-        assert auth.verify_email_url(verify_url) == "user-ada"
+        assert await auth.verify_email(verify_url) == "user-ada"
 
         # Advance past verification_ttl (2h total): verify URL expires.
         clock.advance(timedelta(hours=2))
         with pytest.raises(HttpError) as exc_verify_exp:
-            auth.verify_email_url(verify_url)
+            await auth.verify_email(verify_url)
         assert exc_verify_exp.value.status_code == 400
 
 
@@ -290,8 +388,8 @@ def test_auth_middleware_is_pure_asgi() -> None:
     assert not issubclass(AuthMiddleware, BaseHTTPMiddleware)
 
 
-def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
-    test_app, _clock, _store = _make_test_app()
+async def test_verify_email_rejects_generic_or_non_expiring_signed_urls() -> None:
+    test_app, _clock, _store = _make_test_app(provider=_VerifyingProvider())
     with test_app:
         auth = test_app.container.get(AuthService)
         signer = test_app.container.get(UrlSigner)
@@ -299,7 +397,7 @@ def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
         # Generic non-expiring signed URL with only user_id=1
         generic_signed = signer.sign_url("/api/auth/verify-email", params={"user_id": "1"})
         with pytest.raises(HttpError) as exc_generic:
-            auth.verify_email_url(generic_signed)
+            await auth.verify_email(generic_signed)
         assert exc_generic.value.status_code == 400
 
         # Non-expiring signed URL with email-verification purpose (missing expires)
@@ -308,7 +406,7 @@ def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
             params={"user_id": "1", "purpose": "email-verification"},
         )
         with pytest.raises(HttpError) as exc_no_expiry:
-            auth.verify_email_url(no_expiry)
+            await auth.verify_email(no_expiry)
         assert exc_no_expiry.value.status_code == 400
 
         # Temporary signed URL missing purpose
@@ -318,7 +416,7 @@ def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
             params={"user_id": "1"},
         )
         with pytest.raises(HttpError) as exc_no_purpose:
-            auth.verify_email_url(no_purpose)
+            await auth.verify_email(no_purpose)
         assert exc_no_purpose.value.status_code == 400
 
         # Temporary signed URL with wrong purpose
@@ -328,7 +426,7 @@ def test_verify_email_url_rejects_generic_or_non_expiring_signed_urls() -> None:
             params={"user_id": "1", "purpose": "other-action"},
         )
         with pytest.raises(HttpError) as exc_wrong_purpose:
-            auth.verify_email_url(wrong_purpose)
+            await auth.verify_email(wrong_purpose)
         assert exc_wrong_purpose.value.status_code == 400
 
 
