@@ -31,11 +31,14 @@ async def _status(app: AsyncTestApp, token: str) -> int:
     return response.status_code
 
 
-async def test_one_token_is_revoked_and_the_others_go_on(make_app: MakeApp) -> None:
+async def test_one_token_is_revoked_and_the_others_go_on(
+    make_app: MakeApp, clock: FrozenClock
+) -> None:
     async with make_app() as app:
         auth, ada = await _ada(app)
         credentials = {"email": EMAIL, "password": PASSWORD, "name": "laptop"}
         laptop = (await app.post("/api/auth/token", json=credentials)).json()["access_token"]
+        clock.advance(timedelta(seconds=1))  # listed by the time they were made
         phone = await auth.issue_api_token(ada, name="phone")
         assert await _status(app, laptop) == 200
         assert await _status(app, phone) == 200

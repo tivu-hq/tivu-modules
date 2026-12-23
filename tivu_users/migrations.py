@@ -22,6 +22,13 @@ async def _create_users_table(schema: SchemaBuilder) -> None:
     await schema.create(USERS_TABLE, _define)
 
 
+async def _add_auth_nonce(schema: SchemaBuilder) -> None:
+    def _define(bp: Blueprint) -> None:
+        bp.string("auth_nonce", 32, default="")
+
+    await schema.alter(USERS_TABLE, _define)
+
+
 def users_migrations() -> tuple[Migration, ...]:
     """Return the forward-only schema migrations owned by ``tivu_users``."""
     return (
@@ -29,5 +36,11 @@ def users_migrations() -> tuple[Migration, ...]:
             id="0001_create_tivu_users",
             owner="tivu_users",
             up=_create_users_table,
+        ),
+        Migration(
+            id="0002_add_auth_nonce",
+            owner="tivu_users",
+            up=_add_auth_nonce,
+            after=("tivu_users:0001_create_tivu_users",),
         ),
     )

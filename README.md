@@ -50,10 +50,10 @@ session store cannot get the hash or test passwords with the stamp.
 | User deleted | end | end | end |
 | Logout | that session ends | stay | stay |
 | API token revoked | stay | that token ends | stay |
+| Log out everywhere | end | end | end |
 
 Things end at their next use; an open websocket keeps its user until it closes. A deactivated
-user who is activated again gets back the sessions and tokens that have not expired. There is
-no "log out everywhere" without a password change.
+user who is activated again gets back the sessions and tokens that have not expired.
 
 **Upgrade:** sessions and API tokens from before this version have no stamp. With
 `tivu-users` they are refused, so users log in again. Old reset tokens are always refused.
@@ -82,6 +82,18 @@ the next one is made for that user.
 **Upgrade:** every API token issued before this version is refused; issue new ones.
 `issue_api_token` is now async: add `await`. Run `python main.py migrate`: until then,
 requests with a bearer token fail. `tivu-auth` now installs `tivu[db]`.
+
+### Log out everywhere
+
+```python
+await auth.logout_everywhere(user_id)  # False: no such user
+```
+
+All sessions, API tokens and reset tokens of the user end; the password stays. To keep the
+session of the current request, sign it in again, as after a password change below.
+
+**Upgrade:** `tivu-users` has a new column: run `python main.py migrate` before the new
+version serves requests, else it cannot read users. Sessions from before the upgrade end.
 
 ### Reset a password
 
@@ -142,6 +154,8 @@ OAuth). With a stamp, a session where you only set the user id is refused.
   still has that stamp, in one `UPDATE`. Without it, `reset_password` raises `TivuError`.
   You can call `verify_password_reset_token` and change the password yourself, but then two
   requests with the same token can both succeed.
+- **Log out everywhere:** `logout_everywhere` needs `log_out_everywhere(user_id) -> bool`
+  (see `tivu_auth.SessionEnder`): change the stamp without changing the password.
 - **Email verification:** `verify_email` needs `mark_email_verified(user_id, *, email) -> bool`
   (see `tivu_auth.EmailVerifier`): record it only if the user still has that address.
 

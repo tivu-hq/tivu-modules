@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import uuid
 from collections.abc import Iterable, Mapping
 from hmac import compare_digest
@@ -51,6 +52,7 @@ def _row_to_user(row: Mapping[str, Any]) -> User:
         is_active=bool(row["is_active"]),
         email_verified_at=row["email_verified_at"],
         created_at=row["created_at"],
+        auth_nonce=str(row["auth_nonce"]),
     )
 
 
@@ -237,10 +239,16 @@ class DatabaseUserProvider:
             await self._users()
             .where("id", user_id)
             .where("password_hash", user.password_hash)
+            .where("auth_nonce", user.auth_nonce)
             .where("is_active", True)
             .update({"password_hash": password_hash})
         )
         return updated > 0
+
+    async def log_out_everywhere(self, user_id: str) -> bool:
+        """End all sessions, API tokens and reset tokens of ``user_id``, not the password."""
+        nonce = secrets.token_hex(16)
+        return await self._users().where("id", user_id).update({"auth_nonce": nonce}) > 0
 
     async def delete_user(self, user_id: str) -> bool:
         """Delete ``user_id`` from ``tivu_users`` and return whether a row was removed."""

@@ -99,6 +99,18 @@ class EmailVerifier(Protocol):
         ...
 
 
+@runtime_checkable
+class SessionEnder(Protocol):
+    """A :class:`~tivu.security.UserProvider` that can end all logins of a user."""
+
+    async def log_out_everywhere(self, user_id: str) -> bool:
+        """Change the ``auth_stamp`` of ``user_id``, not the password.
+
+        Return False if there is no user with this id.
+        """
+        ...
+
+
 class AuthService:
     """Handles credential authentication, sessions, API tokens, verification, and resets."""
 
@@ -163,6 +175,23 @@ class AuthService:
     def logout(self, session: Session) -> None:
         """Invalidate the current session and clear all stored session data."""
         session.invalidate()
+
+    async def logout_everywhere(self, user_id: str) -> bool:
+        """End all sessions, API tokens and reset tokens of ``user_id``.
+
+        The password stays. Return False if there is no such user. The provider must
+        be a :class:`SessionEnder`. To keep the session of the current request,
+        call :meth:`sign_in` afterwards with the identity read again.
+        """
+        provider = self._user_provider
+        if not isinstance(provider, SessionEnder):
+            raise TivuError("logout_everywhere needs a UserProvider with log_out_everywhere()")
+        if not await provider.log_out_everywhere(user_id):
+            return False
+        # Dead already, by the new stamp: removed so that the table does not keep them.
+        if self._tokens is not None:
+            await self._tokens.delete(user_id)
+        return True
 
     def _token_store(self) -> TokenStore:
         if self._tokens is None:
